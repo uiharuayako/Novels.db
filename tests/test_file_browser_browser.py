@@ -70,7 +70,7 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
                               for cookie in client.cookiejar])
     page.goto(live_origin + PREFIX + '/files')
     wait_loaded(page)
-    assert page.locator('.account-nav a').all_text_contents() == ['发现文档', '文件浏览', '我的书架', '历史记录', '我的分享']
+    assert page.locator('.account-nav a').all_text_contents() == ['发现文档', '文件浏览', '词库速查', '我的书架', '历史记录', '我的分享']
     assert page.locator('.account-nav [aria-current=page]').inner_text() == '文件浏览'
     for box in page.locator('.account-nav a').evaluate_all('nodes => nodes.map(node => { const r=node.getBoundingClientRect(); return {left:r.left,right:r.right}; })'):
         assert 0 <= box['left'] and box['right'] <= width

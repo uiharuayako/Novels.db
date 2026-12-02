@@ -6,6 +6,8 @@
 !/static/**
 !/views/
 !/views/**
+!/wordlists/
+!/wordlists/*.json
 **/__pycache__
 **/*.pyc
 **/*.sqlite3*

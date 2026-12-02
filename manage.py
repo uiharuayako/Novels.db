@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import json
+import os
 import sqlite3
 import sys
 
@@ -42,6 +43,9 @@ def parser():
     reset.add_argument("--admin", action="store_true", help="Also grant administrator role for local recovery")
     reset.add_argument("--password-stdin", action="store_true")
     commands.add_parser("cleanup", help="Remove expired sessions and unreferenced historical data in bounded batches")
+    lookup = commands.add_parser("rebuild-character-lookup", help="Rebuild character lookup for the configured Recoll library")
+    lookup.add_argument("-c", "--config", help="Recoll configuration directory")
+    lookup.add_argument("--prune-missing", action="store_true", help="Remove missing files using cached paths only")
     backup = commands.add_parser("backup", help="Create an online consistent SQLite backup (signing key is backed up separately)")
     backup.add_argument("destination")
     restore = commands.add_parser("restore", help="Restore a database after stopping every application worker")
@@ -77,13 +81,28 @@ def main(argv=None):
             result = {"username": users[0]["username"], "sessions_revoked": True, "must_change_password": True}
         elif arguments.command == "cleanup":
             result = store.cleanup()
+        elif arguments.command == "rebuild-character-lookup":
+            if arguments.config:
+                os.environ["RECOLL_CONFDIR"] = arguments.config
+            from character_lookup import LookupStore
+            import webui
+
+            config = webui.lookup_config()
+            scope = webui.appdata.scope_version(config)
+            lookup_store = LookupStore(store)
+            if arguments.prune_missing:
+                result = {"removed_cached_files": lookup_store.prune_all(scope)}
+            else:
+                lookup_store.refresh(scope)
+                result = {"rebuilt": lookup_store.kick(scope, config, wait=True)}
         elif arguments.command == "backup":
             result = {"backup": store.backup(arguments.destination), "signing_key": store.secret_path}
         elif arguments.command == "restore":
             result = store.restore(arguments.source)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (ValidationError, ConflictError, NotFound, SetupRequired, AuthenticationError, sqlite3.DatabaseError, OSError) as exc:
+    except (ValidationError, ConflictError, NotFound, SetupRequired, AuthenticationError,
+            sqlite3.DatabaseError, OSError, RuntimeError) as exc:
         print("Management operation failed: " + str(exc), file=sys.stderr)
         return 1
 

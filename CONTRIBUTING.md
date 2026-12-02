@@ -10,13 +10,13 @@
 
 ## 本地开发
 
-先按[快速开始](README.md#快速开始)准备系统 Recoll 扩展与自己的测试文库。使用能导入系统扩展的 Python 创建环境：
+先按[快速开始](README.md#快速开始)准备系统 Recoll 扩展与自己的测试文库。Debian / Ubuntu 需安装 `python3-recoll` 和 `python3-xapian`。使用能导入系统扩展的 Python 创建环境：
 
 ```bash
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 python -m pip install -r requirements-dev.txt
-python -c "from recoll import recoll, rclextract, rclconfig"
+python -c "from recoll import recoll, rclextract, rclconfig; import xapian"
 ```
 
 使用独立的开发数据库，不要复用正在运行的个人文库账号库：

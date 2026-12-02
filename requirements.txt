@@ -4,3 +4,4 @@ argon2-cffi>=23.1,<26
 waitress>=3.0,<4
 lxml>=5.3,<7
 cmarkgfm>=2024.1.14
+pyahocorasick>=2.1,<3

@@ -51,4 +51,5 @@ pnpm-debug.log*
 test-results/
 
 # Maintainer-specific deployment notes
+/AGENTS.md
 /docs/local-deployment.md

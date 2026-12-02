@@ -31,7 +31,8 @@ from html import escape as html_escape
 from urllib.parse import parse_qsl, urlencode, quote as urlquote, unquote as urlunquote, urlsplit
 from recoll import recoll, rclextract, rclconfig
 import account_web
-from accounts import Store, NotFound, ValidationError, INTEGER_PREFERENCES
+from accounts import Store, ConflictError, NotFound, ValidationError, INTEGER_PREFERENCES
+from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
 from webui_data import ApplicationData, MARKUP_FORMATS
 from shares import ShareLinks
 from file_browser import DirectoryPager, CursorExpired
@@ -39,6 +40,7 @@ from file_browser import DirectoryPager, CursorExpired
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 bottle.TEMPLATE_PATH.insert(0, os.path.join(APP_ROOT, 'views'))
 account_store = Store()
+lookup_store = LookupStore(account_store)
 file_pager = DirectoryPager()
 
 def msg(s):
@@ -1886,6 +1888,113 @@ def file_browser_open():
     bottle.redirect(account_web.app_url('/reader') + '?' + urlencode({
         'document_id': document['id'], 'return_to': file_browser_url(os.path.dirname(path)),
     }), 303)
+
+
+def lookup_url(**parameters):
+    path = account_web.app_url('/character-lookup')
+    query = urlencode({key: value for key, value in parameters.items() if value})
+    return path + ('?' + query if query else '')
+
+
+def lookup_config():
+    config = get_config()
+    return config | {'lookup_dbdir': os.fsdecode(get_dbdir(config['confdir']))}
+
+
+@bottle.route('/character-lookup')
+def character_lookup_page():
+    config = lookup_config()
+    scope = appdata.scope_version(config)
+    lookup_store.seed(scope)
+    lookup_store.kick(scope, config)
+    owner = account_web.current_user()['id']
+    query = bottle.request.query
+    search = query.getunicode('q', '')[:120]
+    page = min(select_int([query.page], default=1, minimum=1), 1000000)
+    try:
+        data = lookup_store.page(scope, owner, query.id, query.getunicode('character', ''), search, page)
+        while data['files'] and lookup_store.prune(
+                scope, data['library']['id'], data['files'], data['library']['updated']):
+            data = lookup_store.page(scope, owner, query.id, query.getunicode('character', ''), search, page)
+    except NotFound as error:
+        bottle.abort(404, str(error))
+    library = data['library']
+    if library['updated']:
+        library['updated_label'] = datetime.datetime.fromtimestamp(
+            library['updated'], datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    for item in data['files']:
+        item['name'] = os.path.basename(item['relative'])
+        item['directory'] = os.path.join(os.path.basename(item['root']), os.path.dirname(item['relative'])).rstrip('/')
+        item['readable'] = get_reader_format_from_name(item['name']) in READER_SUPPORTED_FORMATS
+        item['open_url'] = account_web.app_url('/character-lookup/open') + '?' + urlencode(dict(
+            id=library['id'], file=item['id'], version=library['updated'], q=search, page=page,
+            character=data['selected']['id']))
+    return bottle.template('character_lookup', **data, search=search, page=page, lookup_url=lookup_url,
+                           owner=owner, lookup_status={'queued': '等待中', 'running': '预搜索中',
+                                                       'ready': '可用', 'failed': '失败'})
+
+
+@bottle.route('/character-lookup/example')
+def character_lookup_example():
+    bottle.response.content_type = 'application/json; charset=utf-8'
+    bottle.response.set_header('Content-Disposition', 'attachment; filename="wordlist-example.json"')
+    return json.dumps(dict(version=1, work='明日方舟示例', characters=[
+        dict(id='exusiai', name='能天使', terms=['能天使', '蕾缪乐']),
+    ]), ensure_ascii=False, indent=2)
+
+
+@bottle.post('/character-lookup/upload')
+def character_lookup_upload():
+    upload = bottle.request.files.get('wordlist')
+    if not upload:
+        bottle.abort(400, '请选择 JSON 词库文件。')
+    config = lookup_config()
+    scope = appdata.scope_version(config)
+    try:
+        payload = parse_wordlist(upload.file.read(MAX_UPLOAD + 1))
+        identifier = lookup_store.upload(scope, account_web.current_user()['id'], payload,
+                                         bottle.request.forms.get('target'))
+    except ValidationError as error:
+        bottle.abort(400, str(error))
+    except NotFound as error:
+        bottle.abort(404, str(error))
+    except ConflictError as error:
+        bottle.abort(409, str(error))
+    lookup_store.kick(scope, config)
+    bottle.redirect(lookup_url(id=identifier), 303)
+
+
+@bottle.route('/character-lookup/open')
+def character_lookup_open():
+    query = bottle.request.query
+    config = get_config()
+    scope = appdata.scope_version(config)
+    lookup_store.initialize()
+    mode = query.get('mode', 'book')
+    if mode not in ('book', 'folder'):
+        bottle.abort(400, '无效的阅读模式。')
+    try:
+        character = query.getunicode('character', '')
+        hit = lookup_store.hit(scope, account_web.current_user()['id'], query.id, query.file, character, query.version)
+        source = os.path.join(hit['root'], hit['relative'])
+        path = file_browser_path(source, config)
+        if path != source or not os.path.isfile(path):
+            if path == source:
+                lookup_store.prune(scope, query.id, [dict(id=query.file, root=hit['root'], relative=hit['relative'])],
+                                   query.version)
+            raise NotFound('此文件已不存在或已移动。')
+        if not os.access(path, os.R_OK):
+            bottle.abort(403, '没有读取此文件的权限。')
+        format_ = get_reader_format_from_name(path)
+        if format_ not in READER_SUPPORTED_FORMATS:
+            bottle.abort(400, '此文件暂不支持在线阅读。')
+        document = appdata.register_path(path, format=format_, config=config)
+    except (NotFound, ValidationError, FileNotFoundError) as error:
+        bottle.abort(404, str(error))
+    return_to = lookup_url(id=query.id, character=character, q=query.getunicode('q', '')[:120],
+                           page=query.get('page', '1')[:7])
+    bottle.redirect(account_web.app_url('/reader') + '?' + urlencode(dict(
+        document_id=document['id'], mode=mode, resume=0, return_to=return_to)), 303)
 #}}}
 #{{{ main
 @bottle.route('/')
@@ -2022,12 +2131,14 @@ def reader():
             'pageNumber': select_int([bottle.request.query.get('reader_page')], default=0, minimum=0),
         },
     }
+    results_labels = {account_web.app_url('/files'): '返回文件浏览',
+                      account_web.app_url('/character-lookup'): '返回词库速查'}
     return {
         "mode": mode,
         "query_string": bottle.request.query_string,
         "results_query_string": results_query_string,
         "results_url": results_url,
-        "results_label": '返回文件浏览' if urlsplit(results_url).path == account_web.app_url('/files') else '返回搜索结果',
+        "results_label": results_labels.get(urlsplit(results_url).path, '返回搜索结果'),
         'reader_config_json': json.dumps(reader_config, ensure_ascii=True).replace('<', '\\u003c'),
     }
 #}}}
@@ -2796,6 +2907,13 @@ def main():
     url = '%s://%s%s' % (url.scheme, url.netloc, bottle.request.environ.get('SCRIPT_NAME', '').rstrip('/'))
     return {'url': url}
 #}}}
+
+
+@bottle.hook('before_request')
+def limit_wordlist_upload():
+    if bottle.request.path == '/character-lookup/upload' and bottle.request.method == 'POST':
+        if not 0 <= bottle.request.content_length <= MAX_UPLOAD + 8192:
+            bottle.abort(413, '词库文件不能超过 512 KiB。')
 
 
 account_web.install(bottle.default_app(), account_store, callbacks={

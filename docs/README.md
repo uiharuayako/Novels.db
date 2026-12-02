@@ -9,6 +9,7 @@
 | [完整运维与功能指南](operations.rst)（中文） | 安装、环境变量、索引、反向代理、格式能力与运行限制 |
 | [systemd 部署](../README-systemd.rst)（English） | 以服务账号长期运行，以及自动清理 |
 | [账号与阅读数据](accounts-and-history.md)（中文） | 注册、权限、个人记录、备份和恢复 |
+| [词库速查](character-lookup-plan.md)（中文） | 角色榜统计、JSON 词库和索引更新后的预搜索 |
 | [来源与许可 / Origins and licensing](third-party.md) | 了解 recoll-webui 上游及随附资源 |
 
 English setup and maintenance commands are available in [README.en.md](../README.en.md). The detailed operations and account guides are currently in Chinese.

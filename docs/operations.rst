@@ -22,6 +22,8 @@ Recoll 负责索引与检索；本应用不创建或管理 Recoll 索引，也�
   分页游标最多保留 32 个，空闲 5 分钟失效，失效后可重新加载目录。
   游标适用于单进程多线程部署（默认 Waitress）；多进程 WSGI 需将会话请求固定到同一工作进程，
   否则翻页会提示失效。文件夹在浏览期间发生变化时，重新加载可查看最新列表。
+* **词库速查**：按角色的命中文件数排序，支持自定义 JSON 词库。预搜索结果独立保存到状态目录，
+  缓存清理与维护命令见 `词库速查 <character-lookup-plan.md>`_。
 * **个人书架**：收藏单本或整个文件夹，切换网格与列表布局，显示已同步进度并继续阅读。
   文件夹收藏会恢复上次阅读的文件及位置；书架的标题筛选只作用于当前页。
 * **连续阅读**：TXT、EPUB、HTML 和 PDF 提供连续纵向滚动；阅读器包含目录、书单、书内搜索、
@@ -80,14 +82,15 @@ Recoll 容器内部的 ``ipath`` 条目仍可使用搜索预览与下载，不�
 安装并初始化账号
 ----------------
 
-在已安装系统 Recoll Python 扩展的解释器上创建虚拟环境，保留系统包访问::
+在已安装系统 Recoll 和 Xapian Python 扩展的解释器上创建虚拟环境，保留系统包访问。
+Debian / Ubuntu 上对应软件包为 ``python3-recoll`` 和 ``python3-xapian``::
 
     git clone https://github.com/uiharuayako/Novels.db.git
     cd Novels.db
     python3 -m venv --system-site-packages .venv
     . .venv/bin/activate
     python -m pip install -r requirements.txt
-    python -c "from recoll import recoll, rclextract, rclconfig"
+    python -c "from recoll import recoll, rclextract, rclconfig; import xapian"
 
 以实际运行服务的操作系统账号初始化数据库::
 
@@ -197,7 +200,8 @@ standalone 按上述可信代理配置处理协议和主机转发头；直接访
     python manage.py cleanup
     python manage.py backup /private/backups/recoll-backup.sqlite3
 
-备份目标必须尚不存在，另行备份签名密钥和注册配置；原文档与 Recoll 索引分别备份。
+备份目标必须尚不存在，另行备份签名密钥、注册配置及词库结果目录（数据库路径后加 ``.lookup``）。
+词库结果目录可在停服后复制；原文档与 Recoll 索引分别备份。
 恢复前停止全部 standalone / WSGI 工作进程，再执行::
 
     python manage.py restore /private/backups/recoll-backup.sqlite3 --workers-stopped

@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ca-certificates python3 python3-venv python3-recoll recollcmd \
+       ca-certificates python3 python3-venv python3-recoll python3-xapian recollcmd \
        file unzip poppler-utils 7zip libreoffice-writer tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv --system-site-packages /opt/venv
@@ -18,7 +18,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt \
-    && python -c "from recoll import recoll, rclextract, rclconfig"
+    && python -c "from recoll import recoll, rclextract, rclconfig; import xapian"
 
 COPY . .
 RUN chmod -R a+rX /app \
