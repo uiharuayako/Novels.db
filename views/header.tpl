@@ -14,7 +14,7 @@
     <link rel="icon" type="image/svg+xml" href="{{app_url('/static/novels-db.svg')}}">
     <link rel="search" type="application/opensearchdescription+xml" title="Novels.db" href="{{app_url('/osd.xml')}}">
     <script id="recoll-account-data" type="application/json">{{!account_context()}}</script>
-    <script defer src="{{app_url('/static/accounts.js')}}?v=ux-1"></script>
+    <script defer src="{{app_url('/static/accounts.js')}}?v=local-font-1"></script>
     <script defer src="{{app_url('/static/app-ui.js')}}?v=home-recommendations-1"></script>
 </head>
 <body>

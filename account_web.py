@@ -473,11 +473,7 @@ def install(app, store, callbacks=None):
     @guarded
     def preferences():
         flags = {key: bottle.request.forms.get(key) == '1' for key in FLAGS}
-        try:
-            values = {'font_size': int(bottle.request.forms.get('font_size', '20'))}
-        except (ValueError, TypeError):
-            _fail(400, 'invalid_request', '阅读字号必须是整数。')
-        store.save_settings(current_user()['id'], preferences=values, flags=flags)
+        store.save_settings(current_user()['id'], flags=flags)
         bottle.redirect(app_url('/account?saved=1'))
 
     @app.get('/api/account')
@@ -489,7 +485,7 @@ def install(app, store, callbacks=None):
     def preferences_api():
         data = _body()
         values = data.get('preferences', data)
-        reader_preferences = {'font_size', 'reader_theme', 'reader_font_family', 'reader_line_height',
+        reader_preferences = {'reader_theme', 'reader_font_family', 'reader_line_height',
                               'reader_paragraph_spacing', 'reader_content_width', 'reader_text_align',
                               'reader_indent', 'reader_preserve_publisher'}
         if not isinstance(values, dict) or any(key not in reader_preferences for key in values):

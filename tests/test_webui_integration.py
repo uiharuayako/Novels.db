@@ -620,7 +620,7 @@ def test_legacy_import_returns_successful_paths_and_rejects_outside_sources(site
     outside.write_text('This path is outside the shared library.', encoding='utf-8')
     payload = {'positions': [{'path': str(site.books / 'alpha.txt'), 'position': {'version': 1, 'format': 'txt', 'chunkIndex': 0, 'charOffset': 14}},
                              {'path': str(outside), 'position': {'version': 1, 'format': 'txt'}}],
-               'preferences': {'font_size': 24}, 'progress_epoch': identity(client)['settings']['progress_epoch'], 'overwrite': False}
+               'preferences': {'font_size': 24, 'perpage': 40}, 'progress_epoch': identity(client)['settings']['progress_epoch'], 'overwrite': False}
     result = post_json(client, '/api/account/import', payload).json
     assert result['imported'] == [str(site.books / 'alpha.txt')]
     assert result['skipped'] == [str(outside)]
@@ -629,7 +629,7 @@ def test_legacy_import_returns_successful_paths_and_rejects_outside_sources(site
     progress = client.get('/api/reader/progress/' + book['documentId']).json
     assert progress['position']['charOffset'] == 14 and progress['origin'] == 'import'
     assert site.store.list_readings(site.alice['id'])['items'] == []
-    assert identity(client)['settings']['preferences']['font_size'] == 24
+    assert identity(client)['settings']['preferences'] == {'perpage': 40}
     payload['positions'][0]['position']['charOffset'] = 99
     # Explicit import does not overwrite existing server progress by default.
     repeated = post_json(client, '/api/account/import', payload).json
@@ -652,8 +652,16 @@ def test_admin_settings_constraints_and_device_mappings_are_enforced_in_actual_r
     client.get('/set', {'perpage': 0}, status=405)
     post_form(client, '/set', {'perpage': 0}, status=403)
     # Personal history controls and account security remain available.
-    post_form(client, '/account/preferences', {'font_size': '22'}, status=302)
-    assert identity(client)['settings']['preferences']['font_size'] == 22
+    profile = client.get('/account')
+    assert not profile.html.select('input[name=font_size]')
+    post_form(client, '/account/preferences', {'reading_history_enabled': '1', 'progress_sync_enabled': '1'}, status=302)
+    settings = identity(client)['settings']
+    assert not settings['search_history_enabled']
+    assert settings['reading_history_enabled'] and settings['progress_sync_enabled']
+    assert settings['preferences'] == {'perpage': 0}
+    result = post_json(client, '/api/account/import', {'preferences': {'font_size': 24, 'perpage': 80}}).json
+    assert not result['preferences_imported']
+    assert identity(client)['settings']['preferences'] == {'perpage': 0}
 
 
 def test_default_result_limit_is_500_and_users_can_raise_or_disable_it(site):

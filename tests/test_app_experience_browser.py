@@ -2,12 +2,12 @@
 from pathlib import Path
 import os
 import shutil
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 
 from test_webui_integration import (
-    recoll_index, site, client_for, book_for, post_json, progress_body,
+    recoll_index, site, client_for, book_for, identity, post_json, progress_body,
     post_form, local_url,
 )
 
@@ -40,6 +40,86 @@ def route_site(page, client):
             headers['Location'] = response.location
         route.fulfill(status=response.status_int, headers=headers, body=response.body)
     page.route('**/*', handler)
+
+
+def test_reader_font_survives_book_account_and_legacy_data_changes(site):
+    chromium = os.environ.get('RECOLL_TEST_CHROMIUM') or shutil.which('chromium')
+    if not chromium:
+        pytest.skip('Chromium is required')
+    origin = 'http://recoll.test' + PREFIX
+    font_key = 'recoll-reader:fontSize'
+    alice = client_for(site, prefix=PREFIX)
+    bob = client_for(site, username='bob', prefix=PREFIX)
+    first, second = (origin + '/reader?' + urlencode({'document_id': book_for(alice, query)['documentId']})
+                     for query in ('alphatoken', 'betatoken'))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True, executable_path=chromium, args=['--no-sandbox'])
+        context = browser.new_context()
+        page = context.new_page()
+        route_site(page, alice)
+        page.goto(origin + '/account')
+        page.evaluate("(key) => { localStorage.setItem(key, '26'); document.cookie='perpage=40'; }", font_key)
+        page.reload()
+        page.locator('#legacy-import-preferences').check()
+        with page.expect_request('**/api/account/import') as sent:
+            page.locator('#legacy-import-submit').click()
+        assert sent.value.post_data_json['preferences'] == {'perpage': 40}
+        page.get_by_text('导入已完成', exact=False).wait_for()
+        assert page.evaluate('key => localStorage.getItem(key)', font_key) == '26'
+        assert identity(alice)['settings']['preferences'] == {'perpage': 40}
+        page.evaluate("document.cookie='perpage=30'")
+        page.reload()
+        page.once('dialog', lambda dialog: dialog.accept())
+        page.locator('#legacy-delete').click()
+        page.locator('#legacy-import').wait_for(state='hidden')
+        assert page.evaluate('key => localStorage.getItem(key)', font_key) == '26'
+
+        def assert_font(page, size):
+            page.wait_for_function('''size => document.querySelector('#reader-font-size').textContent === size
+              && [...document.querySelectorAll('#page-area iframe')].some(frame => frame.contentDocument?.body
+                && frame.contentWindow.getComputedStyle(frame.contentDocument.body).fontSize === size)''', arg=size)
+
+        page.goto(first)
+        assert_font(page, '26px')
+        page.locator('#reader-toggle-settings').click()
+        page.locator('#reader-font-increase').click()
+        assert_font(page, '28px')
+        page.reload()
+        assert_font(page, '28px')
+        page.goto(second)
+        assert_font(page, '28px')
+        other_tab = context.new_page()
+        route_site(other_tab, alice)
+        other_tab.goto(first)
+        assert_font(other_tab, '28px')
+        other_tab.locator('#reader-toggle-settings').click()
+        other_tab.locator('#reader-theme').select_option('dark')
+        page.wait_for_function("() => document.querySelector('#reader-app').dataset.theme === 'dark'")
+        assert_font(page, '28px')
+        page.reload()
+        assert page.locator('#reader-app').get_attribute('data-theme') == 'dark'
+        other_tab.close()
+        page.close()
+        page = context.new_page()
+        route_site(page, bob)
+        page.goto(first)
+        assert_font(page, '28px')
+        fresh = browser.new_page()
+        route_site(fresh, alice)
+        fresh.goto(first)
+        assert_font(fresh, '20px')
+        assert 'font_size' not in identity(alice)['settings']['preferences']
+        assert 'font_size' not in identity(bob)['settings']['preferences']
+        fresh.add_init_script("""Object.defineProperty(window, 'localStorage', {
+          get() { throw new DOMException('Storage blocked', 'SecurityError'); }
+        });""")
+        fresh.reload()
+        assert_font(fresh, '20px')
+        fresh.locator('#reader-toggle-settings').click()
+        fresh.locator('#reader-font-increase').click()
+        assert_font(fresh, '22px')
+        fresh.get_by_text('字号尚未保存：Storage blocked', exact=True).wait_for()
+        browser.close()
 
 
 @pytest.mark.parametrize('width', [1280, 390, 320])

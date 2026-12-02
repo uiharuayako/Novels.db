@@ -27,7 +27,7 @@ USERNAME = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 FLAGS = ("search_history_enabled", "reading_history_enabled", "progress_sync_enabled")
 EPOCHS = ("search_epoch", "reading_epoch", "progress_epoch")
 FORMATS = {"txt", "epub", "chm", "pdf", "html", "htm", "xhtml", "xml", "md", "mhtml", "mobi", "azw", "azw3", "fb2", "docx", "cbz", "cbr", "cbt", "cb7"}
-INTEGER_PREFERENCES = {"context": (0, 500), "stem": (0, 1), "dirdepth": (0, 5), "maxchars": (0, 20000), "maxresults": (0, 100000), "perpage": (0, 1000), "collapsedups": (0, 1), "shortenpaths": (0, 1), "font_size": (16, 32),
+INTEGER_PREFERENCES = {"context": (0, 500), "stem": (0, 1), "dirdepth": (0, 5), "maxchars": (0, 20000), "maxresults": (0, 100000), "perpage": (0, 1000), "collapsedups": (0, 1), "shortenpaths": (0, 1),
                        "reader_line_height": (140, 220), "reader_paragraph_spacing": (0, 30),
                        "reader_content_width": (480, 1040), "reader_indent": (0, 1), "reader_preserve_publisher": (0, 1)}
 TEXT_PREFERENCES = {"title_link": {"download", "preview", "open", "reader"}, "defaultsort": {"relevancyrating", "mtime", "url", "filename", "fbytes", "author"},
@@ -501,7 +501,9 @@ class Store:
         row = connection.execute("SELECT * FROM user_settings WHERE user_id=?", (user_id,)).fetchone()
         if not row:
             raise NotFound("Account settings not found")
-        return dict(preferences=json.loads(row["preferences_json"]), **{key: bool(row[key]) for key in FLAGS}, **{key: row[key] for key in EPOCHS})
+        preferences = json.loads(row["preferences_json"])
+        preferences.pop("font_size", None)
+        return dict(preferences=preferences, **{key: bool(row[key]) for key in FLAGS}, **{key: row[key] for key in EPOCHS})
 
     def get_settings(self, user_id):
         with self._connection() as connection:

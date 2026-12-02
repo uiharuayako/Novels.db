@@ -36,7 +36,7 @@ def test_txt_reading_controls_full_search_and_temporary_progress(mobile):
     if not chromium:
         pytest.skip('Set RECOLL_TEST_CHROMIUM to run browser checks')
     settings = {'progress_epoch': 3, 'reading_epoch': 4, 'progress_sync_enabled': True,
-                'preferences': {'font_size': 20}}
+                'preferences': {'font_size': 30}}
     saved = {'position': {'chunkIndex': 1, 'chunkProgressRatio': .2}, 'revision': 7, 'content_version': 'v1'}
     chunks = [f'第{index + 1}章\n' + '\n'.join(f'Chunk {index:02d} paragraph {line:03d} ordinary reading content.' for line in range(100)) for index in range(8)]
     chunks[7] = chunks[7].replace('paragraph 030', 'paragraph 030 unique distant search needle')
@@ -115,6 +115,7 @@ def test_txt_reading_controls_full_search_and_temporary_progress(mobile):
             assert page.locator('#reader-toolbar').bounding_box()['height'] <= 100
 
         page.locator('#reader-toggle-settings').click()
+        assert page.locator('#reader-font-size').inner_text() == '20px'
         page.locator('#reader-theme').select_option('dark')
         page.wait_for_function("() => document.querySelector('#reader-app').dataset.theme === 'dark'")
         page.wait_for_timeout(150)
@@ -127,7 +128,15 @@ def test_txt_reading_controls_full_search_and_temporary_progress(mobile):
         page.wait_for_timeout(350)
         assert page.evaluate(VISIBLE_TXT_PARAGRAPH) == visible_before_font_change
         assert settings['preferences']['reader_theme'] == 'dark'
-        assert settings['preferences']['font_size'] == 22
+        assert page.evaluate("localStorage.getItem('recoll-reader:fontSize')") == '22'
+        assert settings['preferences']['font_size'] == 30
+        assert all('font_size' not in data['preferences'] for path, data in calls if path == '/api/account/preferences')
+        page.evaluate("window.dispatchEvent(new CustomEvent('recoll-account-change',{detail:{type:'settings-changed',preference:'font_size'}}))")
+        assert page.locator('#reader-font-size').text_content() == '22px'
+        settings['preferences'] = {'reader_theme': 'light'}
+        page.evaluate("window.dispatchEvent(new CustomEvent('recoll-account-change',{detail:{type:'reader-settings-changed'}}))")
+        page.wait_for_function("() => document.querySelector('#reader-app').dataset.theme === 'light'")
+        assert page.locator('#reader-font-size').text_content() == '22px'
 
         page.locator('#reader-toggle-settings').click()
         page.locator('#reader-paragraph-spacing').evaluate("node=>{node.value='20';node.dispatchEvent(new Event('change',{bubbles:true}))}")

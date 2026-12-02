@@ -111,16 +111,32 @@ def test_document_folder_is_above_title_and_beside_format(browser, width):
     assert meta.locator('.reader-format-tag').bounding_box()['y'] == pytest.approx(
         meta.locator('.reader-folder-name').bounding_box()['y'], abs=3)
     assert meta.locator('.reader-folder-name').bounding_box()['width'] >= 60
-    page.locator('#reader-progress-next-book').click()
+    if width < 700:
+        page.locator('#reader-toggle-toc').click()
+    directory = page.get_by_role('tab', name='目录', selected=True)
+    playwright_api.expect(directory).to_be_visible()
+    items = page.get_by_role('tabpanel', name='目录').locator('#reader-booklist button')
+    playwright_api.expect(items).to_have_count(2)
+    playwright_api.expect(items.nth(0)).to_have_attribute('aria-current', 'true')
+    playwright_api.expect(page.locator('#reader-prev-book')).to_be_disabled()
+    playwright_api.expect(page.locator('#reader-next-book')).to_be_enabled()
+    items.nth(1).click()
     page.frame_locator('#page-area iframe').get_by_role('heading', name='Chapter 2').wait_for()
     playwright_api.expect(meta.locator('.reader-folder-name')).to_have_text('小说 <精选> & 完结 2')
     if width < 700:
         page.locator('#reader-toggle-toc').click()
-    page.locator('#reader-tab-books').click()
-    active_item = page.locator('#reader-booklist .is-active')
+    playwright_api.expect(directory).to_be_visible()
+    playwright_api.expect(page.locator('#reader-prev-book')).to_be_enabled()
+    playwright_api.expect(page.locator('#reader-next-book')).to_be_disabled()
+    active_item = page.locator('#reader-booklist .is-active[aria-current=true]')
     playwright_api.expect(active_item.locator('.reader-folder-name')).to_have_text('小说 <精选> & 完结 2')
     assert active_item.locator('.reader-format-tag').bounding_box()['y'] == pytest.approx(
         active_item.locator('.reader-folder-name').bounding_box()['y'], abs=3)
+    page.get_by_role('tab', name='导航').click()
+    heading = page.get_by_role('tabpanel', name='导航').get_by_role('button', name='Chapter 2', exact=True)
+    playwright_api.expect(heading).to_be_visible()
+    heading.click()
+    playwright_api.expect(heading).to_have_attribute('aria-current', 'location')
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
     assert not errors, errors
     page.close()

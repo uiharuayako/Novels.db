@@ -135,6 +135,26 @@ def swipe(page, cdp, start, end, steps=8, pause=35, release=True):
         touch(cdp, 'touchEnd')
 
 
+def book_end_button_point(page):
+    button = page.get_by_role('button', name='打开下一本《B》')
+    pw.expect(button).to_have_text('↓')
+    point = button.evaluate('''button => {
+      const rect = button.getBoundingClientRect();
+      const stage = document.querySelector('#reader-stage-shell').getBoundingClientRect();
+      const frame = document.querySelector('[data-chunk-index="1"] iframe');
+      const range = frame.contentDocument.createRange();
+      range.selectNodeContents(frame.contentDocument.body);
+      const textBottom = frame.getBoundingClientRect().top + range.getBoundingClientRect().bottom;
+      const panelTop = button.parentElement.getBoundingClientRect().top;
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return {x, y, textBottom, panelTop, visible: rect.top >= stage.top && rect.bottom <= stage.bottom
+        && button.contains(document.elementFromPoint(x, y))};
+    }''')
+    assert point['visible'], point
+    assert point['textBottom'] <= point['panelTop'] + 2, point
+    return point
+
+
 def test_continuous_touch_crosses_real_book_end_once_and_restores_next_book(reader):
     page, cdp, positions, calls, errors, _ = reader
     # A middle source chunk cannot be mistaken for the end of the book.
@@ -145,6 +165,13 @@ def test_continuous_touch_crosses_real_book_end_once_and_restores_next_book(read
     assert not page.locator('#reader-book-end').is_visible()
     bounds = page.locator('#page-area').bounding_box()
     swipe(page, cdp, bounds['y'] + bounds['height'] - 50, bounds['y'] + 65, steps=14, release=False)
+    book_end_button_point(page)
+    assert page.locator('#reader-title').inner_text() == 'A'
+    assert not any(body.get('handle') == 'handle-B' for _, body in calls)
+    touch(cdp, 'touchEnd')
+    page.wait_for_timeout(250)
+    y = bounds['y'] + bounds['height'] - 210
+    swipe(page, cdp, y, y - 160, release=False)
     page.wait_for_function("() => document.querySelector('#reader-title').textContent === 'B'")
     # Remaining input from this same finger must not reach C.
     touch(cdp, 'touchMove', y=bounds['y'] + 35)
@@ -154,11 +181,19 @@ def test_continuous_touch_crosses_real_book_end_once_and_restores_next_book(read
     assert .30 < page.evaluate('window.rendition.getPosition().chunkProgressRatio') < .4
     assert positions['A']['position']['chunkIndex'] == 1
     assert float(positions['A']['position']['percentage']) == 1
+    assert sum(path.endswith('/open') and body.get('handle') == 'handle-B' for path, body in calls) == 1
     assert not any(body.get('handle') == 'handle-C' for path, body in calls)
     page.locator('#reader-progress-prev-book').click()
     page.wait_for_function("() => document.querySelector('#reader-title').textContent === 'A' && document.querySelector('#reader-book-end')?.hidden === false")
     page.wait_for_timeout(300)
     assert page.locator('#reader-title').inner_text() == 'A'
+    tail(page, 180)
+    pw.expect(page.locator('#reader-book-end-next')).to_be_hidden()
+    tail(page)
+    point = book_end_button_point(page)
+    page.mouse.click(point['x'], point['y'])
+    page.wait_for_function("() => document.querySelector('#reader-title').textContent === 'B' && window.rendition?.getPosition()?.chunkProgressRatio > .3")
+    assert .30 < page.evaluate('window.rendition.getPosition().chunkProgressRatio') < .4
     assert errors == []
 
 
@@ -238,7 +273,7 @@ def test_release_inertia_restore_slider_and_reflow_do_not_switch(reader):
     assert released['remaining'] > 2, released
     page.wait_for_timeout(1400)
     assert page.locator('#page-area').evaluate('node=>node.scrollTop') > released['top']
-    assert page.locator('#reader-book-end').is_visible()
+    book_end_button_point(page)
     assert page.locator('#reader-title').inner_text() == 'A'
     tail(page)
     page.wait_for_timeout(300)
@@ -312,17 +347,33 @@ def test_unsupported_preview_can_be_dismissed_and_never_requests_member_progress
 
 
 def test_wheel_requires_a_new_burst_after_reaching_end(reader):
-    page, _, _, _, errors, _ = reader
+    page, _, _, calls, errors, _ = reader
+    page.set_viewport_size({'width': 1280, 'height': 900})
+    page.wait_for_timeout(350)
     tail(page, 180)
     bounds = page.locator('#page-area').bounding_box()
+    page.locator('#page-area').focus()
     page.mouse.move(bounds['x'] + bounds['width'] / 2, bounds['y'] + bounds['height'] - 100)
     page.mouse.wheel(0, 450)
     page.wait_for_timeout(60)
-    assert page.locator('#reader-book-end').is_visible()
-    page.mouse.wheel(0, 90)
-    page.wait_for_timeout(80)
+    book_end_button_point(page)
+    pw.expect(page.locator('#page-area')).to_be_focused()
+    for _ in range(6):
+        page.mouse.wheel(0, 90)
+        page.wait_for_timeout(55)
     assert page.locator('#reader-title').inner_text() == 'A'
     page.wait_for_timeout(250)
-    page.mouse.wheel(0, 90)
-    page.wait_for_function("() => document.querySelector('#reader-title').textContent === 'B'")
+    for _ in range(9):
+        page.mouse.wheel(90, 8)
+        page.wait_for_timeout(50)
+    assert page.locator('#reader-title').inner_text() == 'A'
+    assert not any(body.get('handle') == 'handle-B' for _, body in calls)
+    book_end_button_point(page)
+    page.wait_for_timeout(250)
+    with page.expect_response(lambda response: urlsplit(response.url).path == '/api/reader/open'
+                              and response.request.post_data_json.get('handle') == 'handle-B'):
+        page.mouse.wheel(0, 90)
+    page.wait_for_function("() => document.querySelector('#reader-title').textContent === 'B' && window.rendition?.getPosition()?.chunkProgressRatio > .3")
+    assert sum(path.endswith('/open') and body.get('handle') == 'handle-B' for path, body in calls) == 1
+    assert not any(body.get('handle') == 'handle-C' for _, body in calls)
     assert errors == []

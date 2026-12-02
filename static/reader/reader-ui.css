@@ -216,4 +216,7 @@
 .reader-shell .reader-book-end[hidden] { display: none; }
 .reader-shell .reader-book-end p { margin: 8px 0; }
 .reader-shell .reader-book-end button { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; margin: 4px; }
+.reader-shell #reader-book-end:not([hidden]) { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; padding: 4px 12px; background: var(--reader-canvas); }
+.reader-shell #reader-book-end p { margin: 0; }
+.reader-shell #reader-book-end-next { min-width: 44px; margin: 0; color: var(--reader-accent); font-size: 22px; }
 .reader-shell .reader-progress-label { max-width: none; }

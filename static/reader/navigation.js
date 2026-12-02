@@ -149,6 +149,8 @@ export function outlineProgress(outline, activeOrdinal, complete = true) {
   return current >= 0 && entries.length ? { index: current + 1, count: entries.length, unit: sameLevel ? '章' : '目录项' } : null;
 }
 
+const TABS = ['books', 'toc', 'search'];
+
 export class ReaderNavigation {
   constructor({ getContext, onNavigate, onReturn, onKeep, onState, document: uiDocument = globalThis.document,
     fetchImpl = globalThis.fetch?.bind(globalThis), parseDocument } = {}) {
@@ -158,24 +160,23 @@ export class ReaderNavigation {
     this.document = uiDocument; this.fetch = fetchImpl;
     this.parseDocument = parseDocument || ((text) => new DOMParser().parseFromString(text, 'text/html'));
     this.outlineComplete = false; this.outline = []; this.results = []; this.activeIndex = -1; this.activeOutlineIndex = -1; this.canReturn = false;
-    this.generation = 0; this.searchGeneration = 0; this.outlineGeneration = 0; this.navigationGeneration = 0; this.textCache = new Map(); this.tab = 'toc';
+    this.generation = 0; this.searchGeneration = 0; this.outlineGeneration = 0; this.navigationGeneration = 0; this.textCache = new Map();
     this.requests = new Set(); this.stopped = false; this.navigationPosition = null;
     this.attach();
   }
   el(id) { return this.document?.getElementById(id); }
   attach() {
-    const tabs = ['toc', 'books', 'search'];
-    for (const name of tabs) {
+    for (const [index, name] of TABS.entries()) {
       const button = this.el(`reader-tab-${name}`);
       button?.addEventListener('click', () => this.selectTab(name));
       button?.addEventListener('keydown', (event) => {
         let next;
-        if (event.key === 'ArrowRight') next = (tabs.indexOf(name) + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft') next = (tabs.indexOf(name) + tabs.length - 1) % tabs.length;
+        if (event.key === 'ArrowRight') next = (index + 1) % TABS.length;
+        else if (event.key === 'ArrowLeft') next = (index + TABS.length - 1) % TABS.length;
         else if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = tabs.length - 1;
+        else if (event.key === 'End') next = TABS.length - 1;
         else return;
-        event.preventDefault(); this.selectTab(tabs[next]); this.el(`reader-tab-${tabs[next]}`)?.focus();
+        event.preventDefault(); this.selectTab(TABS[next]); this.el(`reader-tab-${TABS[next]}`)?.focus();
       });
     }
     const submit = () => void this.search(this.el('reader-search-input')?.value || '');
@@ -183,11 +184,11 @@ export class ReaderNavigation {
     this.el('reader-search-input')?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); submit(); } });
     this.el('reader-return-position')?.addEventListener('click', () => void this.returnToReading());
     this.el('reader-keep-position')?.addEventListener('click', () => void this.keepReadingHere());
-    this.selectTab('toc');
+    this.selectTab(TABS[0]);
   }
   selectTab(name) {
     this.tab = name;
-    for (const tab of ['toc', 'books', 'search']) {
+    for (const tab of TABS) {
       const selected = name === tab, button = this.el(`reader-tab-${tab}`), panel = this.el(`reader-panel-${tab}`);
       if (button) { button.setAttribute('aria-selected', String(selected)); button.tabIndex = selected ? 0 : -1; button.classList.toggle('is-active', selected); }
       if (panel) panel.hidden = !selected;
@@ -268,7 +269,7 @@ export class ReaderNavigation {
       }
       this.renderOutline(); this.emit(); return this.outline;
     } catch (error) {
-      if (token === this.generation) { this.renderOutline(`目录未加载：${error.message}`); this.emit({ error: error.message }); }
+      if (token === this.generation) { this.renderOutline(`大纲未加载：${error.message}`); this.emit({ error: error.message }); }
       return [];
     }
   }

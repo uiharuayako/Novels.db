@@ -99,10 +99,9 @@ def test_csrf_required_for_form_and_json_write(store, users):
     client = make_app(store)
     login(client)
     client.post('/api/protected', status=403)
-    client.post_json('/api/account/preferences', {'font_size': 24}, status=403)
+    client.post_json('/api/account/preferences', {'reader_theme': 'dark'}, status=403)
     token = csrf(client)
-    client.post_json('/api/account/preferences', {'font_size': 24}, headers={'X-CSRF-Token': token})
-    assert store.get_settings(users[1]['id'])['preferences']['font_size'] == 24
+    client.post_json('/api/account/preferences', {'font_size': 24}, headers={'X-CSRF-Token': token}, status=400)
     layout = {'reader_theme': 'dark', 'reader_font_family': 'serif', 'reader_line_height': 195,
               'reader_paragraph_spacing': 20, 'reader_content_width': 840,
               'reader_text_align': 'justify', 'reader_indent': 1, 'reader_preserve_publisher': 0}
@@ -111,9 +110,9 @@ def test_csrf_required_for_form_and_json_write(store, users):
     assert not any(key in store.get_settings(users[0]['id'])['preferences'] for key in layout)
     client.post_json('/api/account/preferences', {'preferences': {'reader_theme': 'url(evil)'}},
                      headers={'X-CSRF-Token': token}, status=400)
-    client.post_json('/api/account/preferences', {'user_id': users[0]['id'], 'font_size': 30},
+    client.post_json('/api/account/preferences', {'user_id': users[0]['id'], 'reader_theme': 'light'},
                      headers={'X-CSRF-Token': token}, status=400)
-    assert 'font_size' not in store.get_settings(users[0]['id'])['preferences']
+    assert 'font_size' not in store.get_settings(users[1]['id'])['preferences']
 
 
 @pytest.mark.parametrize('target', ['https://example.com', '//example.com', '//[', '/\\example.com', '/app/../../other', '/app/%2e%2e/other', '/app/%0aother', '/application/protected'])

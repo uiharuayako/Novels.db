@@ -1,11 +1,11 @@
 %include("header", title=" Reader", shared=get('shared', False))
-<link rel="stylesheet" href="{{app_url('/static/reader/reader-ui.css')}}?v=reader-ui-5">
+<link rel="stylesheet" href="{{app_url('/static/reader/reader-ui.css')}}?v=reader-ui-6">
 <div id="reader-app" class="reader-shell" data-mode="{{mode}}" data-query="{{query_string}}" data-theme="sepia">
   <header class="reader-toolbar" id="reader-toolbar" aria-label="阅读工具栏">
     <div class="reader-toolbar-left">
       <a class="reader-button reader-icon-button" href="{{results_url}}" title="{{'分享内容' if get('shared', False) else get('results_label', '返回搜索结果')}}" aria-label="{{'分享内容' if get('shared', False) else get('results_label', '返回搜索结果')}}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6M8 12h12"/></svg></a>
       <span class="reader-toolbar-divider" aria-hidden="true"></span>
-      <button class="reader-button reader-icon-button" id="reader-toggle-toc" type="button" title="目录、书单与搜索（T）" aria-label="打开或收起阅读导航" aria-controls="reader-sidebar" aria-expanded="true" aria-keyshortcuts="T"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11h4m-4 4h4"/></svg></button>
+      <button class="reader-button reader-icon-button" id="reader-toggle-toc" type="button" title="目录、导航与搜索（T）" aria-label="打开或收起阅读导航" aria-controls="reader-sidebar" aria-expanded="true" aria-keyshortcuts="T"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m4-11h4m-4 4h4"/></svg></button>
     </div>
     <div class="reader-toolbar-center">
       <div class="reader-meta reader-document-meta" id="reader-meta"></div>
@@ -23,19 +23,19 @@
     <aside class="reader-sidebar" id="reader-sidebar" aria-label="阅读导航">
       <div class="reader-sidebar-heading"><span class="reader-sidebar-header">阅读导航</span><span class="reader-sidebar-caption">CONTENTS</span><button id="reader-close-sidebar" class="reader-button reader-icon-button" type="button" title="关闭导航" aria-label="关闭阅读导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
       <div class="reader-sidebar-tabs" role="tablist" aria-label="阅读导航分类">
-        <button id="reader-tab-toc" class="reader-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="reader-panel-toc">目录</button>
-        <button id="reader-tab-books" class="reader-tab" type="button" role="tab" aria-selected="false" aria-controls="reader-panel-books" tabindex="-1">书单</button>
+        <button id="reader-tab-books" class="reader-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="reader-panel-books">目录</button>
+        <button id="reader-tab-toc" class="reader-tab" type="button" role="tab" aria-selected="false" aria-controls="reader-panel-toc" tabindex="-1">导航</button>
         <button id="reader-tab-search" class="reader-tab" type="button" role="tab" aria-selected="false" aria-controls="reader-panel-search" tabindex="-1">搜索</button>
       </div>
-      <section id="reader-panel-toc" class="reader-sidebar-panel" role="tabpanel" aria-labelledby="reader-tab-toc">
-        <nav id="reader-toc-list" class="reader-toc-list" aria-label="文档目录"><p class="reader-empty-state">正在读取目录…</p></nav>
-      </section>
-      <section id="reader-panel-books" class="reader-sidebar-panel" role="tabpanel" aria-labelledby="reader-tab-books" hidden>
+      <section id="reader-panel-books" class="reader-sidebar-panel" role="tabpanel" aria-labelledby="reader-tab-books">
         <div id="reader-booklist" class="reader-booklist"></div>
         <div class="reader-book-navigation" role="group" aria-label="切换文档">
-          <button class="reader-button" id="reader-prev-book" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>上一册</button>
-          <button class="reader-button" id="reader-next-book" type="button">下一册<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
+          <button class="reader-button" id="reader-prev-book" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>上一册</button>
+          <button class="reader-button" id="reader-next-book" type="button" disabled>下一册<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
         </div>
+      </section>
+      <section id="reader-panel-toc" class="reader-sidebar-panel" role="tabpanel" aria-labelledby="reader-tab-toc" hidden>
+        <nav id="reader-toc-list" class="reader-toc-list" aria-label="文档大纲"><p class="reader-empty-state">正在读取大纲…</p></nav>
       </section>
       <section id="reader-panel-search" class="reader-sidebar-panel" role="tabpanel" aria-labelledby="reader-tab-search" hidden>
         <div class="reader-search-form" role="search" aria-label="在当前文档中搜索">
@@ -66,15 +66,15 @@
         <div id="page-area" class="reader-stage" tabindex="0" aria-label="文档内容，向下滚动继续阅读"><div class="reader-loading"><span class="reader-loading-mark" aria-hidden="true"></span>正在加载阅读器…</div></div>
       </div>
       <footer class="reader-progress-footer" aria-label="阅读进度">
-        <button class="reader-button reader-icon-button reader-progress-step" id="reader-progress-prev-book" type="button" title="书单：上一册" aria-label="书单：上一册" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 10 6-6 6 6M12 4v16"/></svg></button>
-        <button class="reader-button reader-icon-button reader-progress-step" id="reader-prev-section" type="button" title="目录：上一文本区块" aria-label="目录：上一文本区块" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6-6 6 6 6M4 12h16"/></svg></button>
+        <button class="reader-button reader-icon-button reader-progress-step" id="reader-progress-prev-book" type="button" title="目录：上一册" aria-label="目录：上一册" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 10 6-6 6 6M12 4v16"/></svg></button>
+        <button class="reader-button reader-icon-button reader-progress-step" id="reader-prev-section" type="button" title="导航：上一文本区块" aria-label="导航：上一文本区块" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6-6 6 6 6M4 12h16"/></svg></button>
         <div class="reader-progress-track">
           <label class="reader-sr-only" for="reader-progress-range">阅读进度</label>
           <input id="reader-progress-range" class="reader-progress-range" type="range" min="0" max="1000" step="1" value="0" aria-label="阅读进度" disabled>
           <output id="reader-progress-label" class="reader-progress-label" for="reader-progress-range">0%</output>
         </div>
-        <button class="reader-button reader-icon-button reader-progress-step" id="reader-next-section" type="button" title="目录：下一文本区块" aria-label="目录：下一文本区块" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6 6 6-6 6M4 12h16"/></svg></button>
-        <button class="reader-button reader-icon-button reader-progress-step" id="reader-progress-next-book" type="button" title="书单：下一册" aria-label="书单：下一册" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6 6 6-6M12 4v16"/></svg></button>
+        <button class="reader-button reader-icon-button reader-progress-step" id="reader-next-section" type="button" title="导航：下一文本区块" aria-label="导航：下一文本区块" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6 6 6-6 6M4 12h16"/></svg></button>
+        <button class="reader-button reader-icon-button reader-progress-step" id="reader-progress-next-book" type="button" title="目录：下一册" aria-label="目录：下一册" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6 6 6-6M12 4v16"/></svg></button>
       </footer>
     </main>
   </div>
@@ -105,7 +105,7 @@
   <dialog id="reader-help-dialog" class="reader-dialog reader-help-dialog" aria-labelledby="reader-help-title">
     <div class="reader-panel-heading"><div><span class="reader-eyebrow">自在阅读，随手掌控</span><h2 id="reader-help-title">阅读帮助与快捷键</h2></div><button id="reader-close-help" class="reader-button reader-icon-button" type="button" aria-label="关闭阅读帮助" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
     <div class="reader-help-content">
-      <p>打开左侧导航，可切换目录、书单与书内搜索。搜索跳转后，点击「返回阅读处」即可回到原来的位置。</p>
+      <p>在「目录」中切换文档，在「导航」中跳转到文档内的章节或区段。书内搜索跳转后，可点击「返回阅读处」。</p>
       <dl class="reader-shortcuts">
         <div><dt>书内搜索</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>F</kbd> 或 <kbd>/</kbd></dd></div>
         <div><dt>打开 / 收起导航</dt><dd><kbd>T</kbd></dd></div>
@@ -131,5 +131,5 @@
 <script>
 window.RECOLL_READER = {{!reader_config_json}};
 </script>
-<script type="module" src="{{app_url('/static/reader/app.js')}}?v=markup-sections-1"></script>
+<script type="module" src="{{app_url('/static/reader/app.js')}}?v=reader-controls-2"></script>
 %include("footer")

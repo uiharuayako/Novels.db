@@ -465,8 +465,8 @@ class ApplicationData:
         prefs = data.get('preferences', {})
         if not isinstance(prefs, dict) or not isinstance(data.get('overwrite', False), bool):
             raise ValidationError('无效导入偏好或覆盖选项')
-        if self.webui.get_config()['rclc_nosettings']:
-            prefs = {k: v for k, v in prefs.items() if k == 'font_size'}
+        prefs = {} if self.webui.get_config()['rclc_nosettings'] else {
+            key: value for key, value in prefs.items() if key != 'font_size'}
         # Validate the complete request before importing any rows.
         self.store._preferences(prefs)
         if positions and (data.get('progress_epoch') != auth.current_settings()['progress_epoch'] or

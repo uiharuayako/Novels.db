@@ -72,6 +72,31 @@ def test_reader_chrome_keyboard_focus_and_fullscreen(width):
         frame.get_by_role('heading', name='在文字之间，留一点呼吸', exact=True).wait_for()
         page.wait_for_function('() => document.querySelectorAll("#reader-toc-list button").length > 1')
 
+        sidebar, toggle = page.locator('#reader-sidebar'), page.locator('#reader-toggle-toc')
+        if sidebar.evaluate("node => node.classList.contains('is-hidden')"):
+            toggle.click()
+        assert sidebar.get_by_role('tab').all_text_contents() == ['目录', '导航', '搜索']
+        contents = sidebar.get_by_role('tab', name='目录', selected=True)
+        playwright_api.expect(contents).to_be_visible()
+        panel = sidebar.get_by_role('tabpanel', name='目录')
+        playwright_api.expect(panel.locator('#reader-booklist button')).to_have_count(1)
+        playwright_api.expect(panel.locator('#reader-booklist [aria-current=true]')).to_be_visible()
+        playwright_api.expect(panel.get_by_role('button', name='上一册')).to_be_disabled()
+        playwright_api.expect(panel.get_by_role('button', name='下一册')).to_be_disabled()
+        contents.press('ArrowRight')
+        outline = sidebar.get_by_role('tab', name='导航', selected=True)
+        playwright_api.expect(outline).to_be_focused()
+        playwright_api.expect(sidebar.get_by_role('tabpanel', name='导航')).to_be_visible()
+        assert not panel.is_visible()
+        outline.press('ArrowRight')
+        search = sidebar.get_by_role('tab', name='搜索', selected=True)
+        playwright_api.expect(search).to_be_focused()
+        playwright_api.expect(sidebar.get_by_role('tabpanel', name='搜索')).to_be_visible()
+        search.press('Home')
+        playwright_api.expect(contents).to_be_focused()
+        if mobile:
+            page.locator('#reader-close-sidebar').click()
+
         # A 320px screen keeps navigation and controls in bounds and tappable.
         assert page.locator('#reader-toolbar').bounding_box()['height'] <= 100
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')

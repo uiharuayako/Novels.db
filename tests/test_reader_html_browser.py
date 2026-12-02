@@ -124,7 +124,7 @@ def test_html_content_progress_and_resource_isolation(mobile, empty, legacy):
             # Kookit's former generic path rendered only the first heading section.
             assert page.frame_locator("#page-area iframe").get_by_text("Paragraph 149 content words", exact=True).count() == 1
             page.wait_for_function("document.querySelectorAll('#reader-toc-list button').length === 5")
-            assert page.locator("#reader-toc-list").get_by_role("button", name="Section 120", exact=True).count() == 1
+            assert page.locator("#reader-toc-list button").filter(has_text="Section 120").count() == 1
             assert page.locator("#page-area iframe").get_attribute("sandbox") == "allow-same-origin"
             assert page.locator("#page-area iframe").evaluate("f=>!!f.contentDocument.head.querySelector('meta[data-recoll-reader-csp]')")
             if legacy:

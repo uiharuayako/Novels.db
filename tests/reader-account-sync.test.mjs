@@ -306,13 +306,15 @@ test('native EPUB/Kookit percentages are converted to the server percent scale',
   assert.equal(calls.at(-1).data.position.intraChapterOffset, 125);
 });
 
-test('reader overrides vendor mobile script defaults before rendering and ignores legacy global storage', async () => {
+test('reader disables vendor mobile scripts and limits browser storage to the local font size', async () => {
   const app = await readFile(new URL('../static/reader/app.js', import.meta.url), 'utf8');
   const create = app.indexOf('window.BookHelper.getRendition(buffer');
   const disable = app.indexOf("rendition.isAllowScript = 'no'", create);
   const render = app.indexOf('await rendition.renderTo(stage)', create);
   assert.ok(create >= 0 && disable > create && render > disable);
-  assert.equal(app.includes('localStorage'), false);
+  assert.match(app, /const FONT_SIZE_KEY = 'recoll-reader:fontSize';/);
+  assert.deepEqual([...app.matchAll(/localStorage\.(\w+)\((\w+)/g)].map(match => match.slice(1)),
+    [['getItem', 'FONT_SIZE_KEY'], ['setItem', 'FONT_SIZE_KEY']]);
   // Native CHM scripts use an opaque frame; converted vendor documents still
   // keep scripts disabled and no frame combines scripts with same-origin.
   assert.match(app, /setAttribute\('sandbox', manifest\.renderBaseUrl \? 'allow-scripts' : 'allow-same-origin'\)/);

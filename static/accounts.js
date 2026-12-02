@@ -171,7 +171,6 @@
   const cookieKeys = new Set([...integerKeys, 'timefmt', 'csvfields', 'title_link', 'defaultsort']);
   const getLegacy = () => {
     const positions = [], positionKeys = new Map(), preferences = {}, cookies = [];
-    let fontKey = false;
     try {
       for (let index = 0; index < localStorage.length; index++) {
         const key = localStorage.key(index);
@@ -185,10 +184,6 @@
             positions.push({path, position}); positionKeys.set(path, key);
           }
         } catch (_) { /* invalid old positions are not uploaded */ }
-      }
-      const font = localStorage.getItem('recoll-reader:fontSize');
-      if (font !== null && Number.isInteger(Number(font)) && Number(font) >= 16 && Number(font) <= 32) {
-        preferences.font_size = Number(font); fontKey = true;
       }
     } catch (_) { /* unavailable storage */ }
     document.cookie.split(';').forEach(entry => {
@@ -206,7 +201,7 @@
         cookies.push(key);
       } catch (_) { /* invalid old cookie */ }
     });
-    return {positions, positionKeys, preferences, cookies, fontKey};
+    return {positions, positionKeys, preferences, cookies};
   };
   const deleteCookie = (name) => {
     for (const path of new Set(['/', baseURL || '/', baseURL + '/'])) {
@@ -240,7 +235,6 @@
         }
         if (includePreferences && result.preferences_imported) {
           legacy.cookies.forEach(deleteCookie);
-          if (legacy.fontKey) { try { localStorage.removeItem('recoll-reader:fontSize'); } catch (_) {} }
         }
         status.textContent = `导入已完成，成功导入 ${imported.length} 条位置。未导入或已存在的进度会保留；刷新页面可查看剩余旧数据。`;
         broadcast('settings-changed', {source: 'legacy-import'});
@@ -248,11 +242,11 @@
       finally { if (!expired) event.target.disabled = false; }
     });
     document.getElementById('legacy-delete').addEventListener('click', () => {
-      if (!window.confirm('删除此浏览器中所有旧阅读位置、旧字体及旧设置？云端账号数据不受影响。')) return;
+      if (!window.confirm('删除此浏览器中所有旧阅读位置及可导入的旧搜索设置？')) return;
       try {
         for (let index = localStorage.length - 1; index >= 0; index--) {
           const key = localStorage.key(index);
-          if (key && (key.startsWith('recoll-reader:position:') || ['recoll-reader:fontSize', 'recoll-reader:folder', 'recoll-reader:parserRegex'].includes(key))) localStorage.removeItem(key);
+          if (key && (key.startsWith('recoll-reader:position:') || ['recoll-reader:folder', 'recoll-reader:parserRegex'].includes(key))) localStorage.removeItem(key);
         }
       } catch (_) { /* unavailable storage */ }
       legacy.cookies.forEach(deleteCookie);

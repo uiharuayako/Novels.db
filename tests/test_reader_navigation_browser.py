@@ -22,9 +22,9 @@ def test_navigation_matches_inline_text_and_restores_temporary_location():
                 request.fulfill(content_type='text/javascript', body=(ROOT / 'static/reader/navigation.js').read_text())
             else:
                 request.fulfill(content_type='text/html', body='''<!doctype html><html><body>
-                  <button id="reader-tab-toc"></button><button id="reader-tab-books"></button><button id="reader-tab-search"></button>
-                  <section id="reader-panel-toc"><div id="reader-toc-list"></div></section>
-                  <section id="reader-panel-books"></section><section id="reader-panel-search">
+                  <button id="reader-tab-books"></button><button id="reader-tab-toc"></button><button id="reader-tab-search"></button>
+                  <section id="reader-panel-books"></section>
+                  <section id="reader-panel-toc"><div id="reader-toc-list"></div></section><section id="reader-panel-search">
                   <input id="reader-search-input"><button id="reader-search-submit"></button>
                   <div id="reader-search-status"></div><div id="reader-search-results"></div></section>
                   <div id="reader-return-banner" hidden><button id="reader-return-position"></button><button id="reader-keep-position"></button></div>
@@ -43,8 +43,8 @@ def test_navigation_matches_inline_text_and_restores_temporary_location():
             onNavigate:(target,options) => {temporary=options.temporary;scrollToTextMatch(doc,target,stage,frame);},
             onReturn:() => {stage.scrollTop=0;}});
           await nav.refresh();
-          const tocTab=document.getElementById('reader-tab-toc');tocTab.focus();
-          tocTab.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+          const booksTab=document.getElementById('reader-tab-books');booksTab.focus();
+          booksTab.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
           const keyboardTab=document.activeElement.id;
           const tabStops=[...document.querySelectorAll('[id^="reader-tab-"]')].filter(node=>node.tabIndex===0).map(node=>node.id);
           const headings = [...document.querySelectorAll('#reader-toc-list button')].map(node=>node.textContent);
@@ -60,8 +60,8 @@ def test_navigation_matches_inline_text_and_restores_temporary_location():
             bannerHidden:document.getElementById('reader-return-banner').hidden};
         }''')
         assert result['headings'] == ['First heading', 'Second heading']
-        assert result['keyboardTab'] == 'reader-tab-books'
-        assert result['tabStops'] == ['reader-tab-books']
+        assert result['keyboardTab'] == 'reader-tab-toc'
+        assert result['tabStops'] == ['reader-tab-toc']
         assert result['activeHeading'] == 'Second heading'
         assert result['count'] == 1
         assert result['top'] > 400

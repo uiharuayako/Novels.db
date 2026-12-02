@@ -1,5 +1,6 @@
 """Behavioral tests for account isolation, concurrency and recovery; no Recoll needed."""
 import concurrent.futures
+import json
 import os
 import sqlite3
 import stat
@@ -165,12 +166,19 @@ def test_session_expiry_is_enforced_before_cleanup(store, users):
 def test_settings_are_isolated_whitelisted_and_increment_epochs(store, users):
     admin, member = users
     initial = store.get_settings(admin["id"])
-    saved = store.save_settings(admin["id"], {"perpage": 80, "font_size": 24}, {"reading_history_enabled": False})
-    assert saved["preferences"] == {"perpage": 80, "font_size": 24}
+    with sqlite3.connect(store.path) as connection:
+        connection.execute("UPDATE user_settings SET preferences_json=? WHERE user_id=?",
+                           (json.dumps({"font_size": 24, "reader_theme": "dark"}), admin["id"]))
+    assert store.get_settings(admin["id"])["preferences"] == {"reader_theme": "dark"}
+    saved = store.save_settings(admin["id"], {"perpage": 80}, {"reading_history_enabled": False})
+    assert saved["preferences"] == {"perpage": 80, "reader_theme": "dark"}
+    with sqlite3.connect(store.path) as connection:
+        raw = connection.execute("SELECT preferences_json FROM user_settings WHERE user_id=?", (admin["id"],)).fetchone()[0]
+    assert json.loads(raw) == saved["preferences"]
     assert saved["reading_epoch"] == initial["reading_epoch"] + 1
     assert saved["progress_epoch"] == initial["progress_epoch"]
     assert store.get_settings(member["id"])["preferences"] == {}
-    for values in ({"RECOLL_CONFDIR": "/tmp"}, {"perpage": "20"}, {"font_size": 9}, {"title_link": []}):
+    for values in ({"RECOLL_CONFDIR": "/tmp"}, {"perpage": "20"}, {"font_size": 24}, {"title_link": []}):
         with pytest.raises(ValidationError):
             store.save_settings(admin["id"], values)
     with pytest.raises(ValidationError):

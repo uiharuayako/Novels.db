@@ -1,10 +1,10 @@
 import { ReaderAccountSync, sectionReadingProgress } from './account-sync.js?v=reader-continuity-1';
 import { ReaderSettings } from './settings.js';
 import { captureTextAnchor, restoreTextAnchor } from './anchors.js';
-import { ReaderNavigation, scrollToTextMatch } from './navigation.js?v=reader-continuity-1';
+import { ReaderNavigation, scrollToTextMatch } from './navigation.js?v=reader-tabs-1';
 import { ReaderExperience } from './experience.js';
 import { ChmSandboxReader } from './chm-adapter.js';
-import { ReaderBookEnd } from './continuity.js';
+import { ReaderBookEnd } from './continuity.js?v=confirm-next-book-2';
 
 const query = new URLSearchParams(window.location.search);
 document.documentElement.classList.add('reader-page-root');
@@ -24,6 +24,7 @@ const DEFAULT_FONT_SIZE = 20;
 const MIN_FONT_SIZE = 16;
 const MAX_FONT_SIZE = 32;
 const FONT_SIZE_STEP = 2;
+const FONT_SIZE_KEY = 'recoll-reader:fontSize';
 const HTML_READER_FORMATS = new Set(['html', 'htm', 'xhtml', 'docx']);
 const SCROLL_READER_FORMATS = new Set([...HTML_READER_FORMATS, 'txt', 'md', 'xml', 'mhtml', 'epub', 'pdf']);
 const TXT_MOUNT_WINDOW_BEFORE = 2;
@@ -36,9 +37,11 @@ const EPUB_PRELOAD_WINDOW_BEFORE = 2;
 const EPUB_PRELOAD_WINDOW_AFTER = 2;
 const DOCUMENT_CSP = "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'";
 const readStoredFontSize = () => {
-  const parsed = Number(account && account.settings && account.settings.preferences && account.settings.preferences.font_size);
-  return Number.isFinite(parsed) && parsed >= MIN_FONT_SIZE
-    ? Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(parsed))) : DEFAULT_FONT_SIZE;
+  try {
+    const size = Number(window.localStorage.getItem(FONT_SIZE_KEY));
+    if (Number.isInteger(size) && size >= MIN_FONT_SIZE && size <= MAX_FONT_SIZE) return size;
+  } catch (_) { /* Storage may be unavailable in this browser. */ }
+  return DEFAULT_FONT_SIZE;
 };
 const state = {
   items: [],
@@ -248,6 +251,7 @@ const clearAccountReader = (message = '登录状态已改变，请重新登录�
   document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close());
   state.isOpening = false;
   cleanupRendition();
+  bookEnd?.reset();
   state.items = [];
   state.current = null;
   state.folderMeta = null;
@@ -1287,21 +1291,12 @@ const updateFontSizeUi = () => {
   }
 };
 
-let fontPreferenceSave = Promise.resolve();
 const persistFontSize = () => {
-  if (!account || accountSync.stopped) return;
-  const fontSize = state.fontSize;
-  fontPreferenceSave = fontPreferenceSave.then(() => {
-    if (accountSync.stopped) return;
-    return accountSync.request(`${applicationBase}/api/account/preferences`, {
-      body: { preferences: { font_size: fontSize } },
-    });
-  }).then(() => {
-    if (accountSync.stopped || state.fontSize !== fontSize) return;
-    window.RecollAccount?.broadcast?.('settings-changed', { preference: 'font_size' });
-  }).catch((error) => {
+  try {
+    window.localStorage.setItem(FONT_SIZE_KEY, String(state.fontSize));
+  } catch (error) {
     showReaderError(`字号尚未保存：${error.message}`);
-  });
+  }
 };
 
 const savePosition = (item, position) => {
@@ -1939,7 +1934,7 @@ const renderSidebar = () => {
     return;
   }
   const libraryMarkup = state.items.map((item, idx) => `
-    <button class="reader-book-item ${idx === state.currentIndex ? 'is-active' : ''}" data-index="${idx}">
+    <button type="button" class="reader-book-item${idx === state.currentIndex ? ' is-active' : ''}" data-index="${idx}" aria-current="${idx === state.currentIndex}">
       <span class="reader-document-meta">${documentMetaMarkup(item)}</span>
       ${escapeHtml(item.title || item.name || 'Untitled')}
       ${item.path ? `<small>${escapeHtml(item.path.replace(item.root || '', ''))}</small>` : ''}
@@ -3130,26 +3125,23 @@ window.addEventListener('recoll-account-change', (event) => {
   if (['logout', 'session-changed', 'history-cleared'].includes(detail.type)) {
     clearAccountReader(detail.type === 'history-cleared'
       ? '阅读记录已清理，请重新打开文档后继续。' : undefined);
-  } else if (detail.type === 'settings-changed' || detail.type === 'reader-settings-changed') {
-    if (detail.preference === 'font_size' || detail.type === 'reader-settings-changed') {
-      void accountSync.request(`${applicationBase}/api/account`).then(async (data) => {
-        if (!accountSync.stopped && data.settings?.preferences?.font_size != null) {
-          const anchor = captureTextAnchor(stage, getReadingDocuments());
-          account.settings = data.settings;
-          state.reflowing = true;
-          try {
-            state.fontSize = readStoredFontSize();
-            readerSettings?.replacePreferences(data.settings.preferences);
-            updateFontSizeUi();
-            await syncRenditionLayout(true); await settleReaderLayout();
-            restoreTextAnchor(stage, getReadingDocuments(), anchor);
-            state.lastTextAnchor = captureTextAnchor(stage, getReadingDocuments());
-          } finally { state.reflowing = false; }
-        }
-      }).catch(() => {});
-    } else {
-      clearAccountReader('记录设置已改变，请重新打开文档后继续。');
-    }
+  } else if (detail.type === 'reader-settings-changed') {
+    void accountSync.request(`${applicationBase}/api/account`).then(async (data) => {
+      if (accountSync.stopped || !data.settings) return;
+      const anchor = captureTextAnchor(stage, getReadingDocuments());
+      account.settings = data.settings;
+      state.reflowing = true;
+      try {
+        readerSettings?.replacePreferences(data.settings.preferences);
+        await syncRenditionLayout(true); await settleReaderLayout();
+        restoreTextAnchor(stage, getReadingDocuments(), anchor);
+        state.lastTextAnchor = captureTextAnchor(stage, getReadingDocuments());
+      } finally { state.reflowing = false; }
+    }).catch((error) => {
+      if (!accountSync.stopped) showReaderError(`阅读设置尚未同步：${error.message}`);
+    });
+  } else if (detail.type === 'settings-changed' && detail.preference !== 'font_size') {
+    clearAccountReader('记录设置已改变，请重新打开文档后继续。');
   }
 });
 window.setInterval(() => {
@@ -3180,9 +3172,8 @@ if (typeof ResizeObserver === 'function') {
     scheduleViewportModeSync();
     scheduleEpubContextWindowSync();
   });
-  if (stage) {
-    resizeObserver.observe(stage);
-  }
+  // The book-end controls change the scroll area's height inside this shell.
+  if (stage?.parentElement) resizeObserver.observe(stage.parentElement);
 }
 
 const handleViewportResize = () => {
@@ -3309,7 +3300,6 @@ const updateDocumentControls = () => {
   const controls = el('reader-pdf-controls'); if (controls) controls.hidden = !pdf;
   if (el('reader-progress-range')) el('reader-progress-range').disabled = false;
   document.querySelectorAll('[data-reader-text-setting],.reader-font-controls').forEach((node) => { node.hidden = pdf; });
-  el('reader-prev-book').hidden = el('reader-next-book').hidden = state.items.length < 2;
   updateNavigationControls();
   updateReaderProgress();
 };
