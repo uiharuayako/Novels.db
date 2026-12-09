@@ -58,25 +58,28 @@ final class Transfers {
         if (Uri.parse(page.toString()).getQueryParameter("resnum") == null) {
             endpoint.appendQueryParameter("resnum", "0");
         }
-        HttpURLConnection response = open(URI.create(endpoint.build().toString()));
+        JSONObject payload = readManifest(endpoint.build());
+        List<Choice> choices = new ArrayList<>();
+        if (folder) {
+            JSONArray items = payload.getJSONArray("items");
+            for (int i = 0; i < items.length(); i++) choices.add(choice(items.getJSONObject(i)));
+        } else {
+            choices.add(choice(payload.getJSONObject("book")));
+        }
+        return choices;
+    }
+
+    private JSONObject readManifest(Uri endpoint) throws IOException, JSONException {
+        HttpURLConnection response = open(URI.create(endpoint.toString()));
         try {
             checkStatus(response);
             if (!"application/json".equals(mediaType(response))) throw new Problem("实例未返回阅读清单。");
-            JSONObject payload;
             try (InputStream body = response.getInputStream()) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
                 for (int count; (count = body.read(buffer)) != -1;) bytes.write(buffer, 0, count);
-                payload = new JSONObject(bytes.toString("UTF-8"));
+                return new JSONObject(bytes.toString("UTF-8"));
             }
-            List<Choice> choices = new ArrayList<>();
-            if (folder) {
-                JSONArray items = payload.getJSONArray("items");
-                for (int i = 0; i < items.length(); i++) choices.add(choice(items.getJSONObject(i)));
-            } else {
-                choices.add(choice(payload.getJSONObject("book")));
-            }
-            return choices;
         } finally {
             response.disconnect();
         }
@@ -96,16 +99,43 @@ final class Transfers {
         return new Choice(label, new Source(url, name, size));
     }
 
+    private Source searchedPdf(URI download, String resultIndex) throws IOException {
+        Uri.Builder endpoint = Uri.parse(instance.base.resolve("api/reader/book").toString()).buildUpon();
+        String raw = download.getRawQuery();
+        if (raw != null) {
+            List<String> parameters = new ArrayList<>();
+            for (String parameter : raw.split("&")) {
+                String name = Uri.decode(parameter.split("=", 2)[0]);
+                // Reuse the search query with the index from the download path.
+                if (!name.equals("resnum") && !name.equals("document_id")) parameters.add(parameter);
+            }
+            if (!parameters.isEmpty()) endpoint.encodedQuery(String.join("&", parameters));
+        }
+        endpoint.appendQueryParameter("resnum", resultIndex);
+        try {
+            JSONObject item = readManifest(endpoint.build()).getJSONObject("book");
+            Source original = choice(item).source();
+            if (original == null || !"pdf".equals(item.optString("format"))) {
+                throw new Problem("实例未返回 PDF 原件信息。");
+            }
+            return original;
+        } catch (JSONException error) {
+            throw new Problem("实例未返回有效的 PDF 原件信息。");
+        }
+    }
+
     Library.Book save(Source source) throws IOException {
         HttpURLConnection response = open(source.url());
         boolean pdf = false;
         try {
             int status = response.getResponseCode();
-            if (status == 303 && instance.route(source.url()).matches("/download/\\d+")) {
+            String route = instance.route(source.url());
+            if (status == 303 && route.matches("/download/\\d+")) {
                 String location = response.getHeaderField("Location");
                 URI redirected = location == null ? source.url() : source.url().resolve(location);
                 if (instance.route(redirected).matches("/staticdoc/[^/]+")) {
                     response.disconnect();
+                    source = searchedPdf(source.url(), route.substring("/download/".length()));
                     response = open(redirected);
                     pdf = true;
                 }
@@ -115,7 +145,6 @@ final class Transfers {
             String name = source.name();
             if (pdf) {
                 if (!"application/pdf".equals(mime)) throw new Problem("实例未返回 PDF 文件。");
-                if (name == null) name = "document.pdf";
             } else if (name == null) {
                 String disposition = response.getHeaderField("Content-Disposition");
                 if (disposition == null || !disposition.toLowerCase(Locale.ROOT).matches("attachment(\\s*;.*)?")) {

@@ -20,6 +20,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.widget.Button;
@@ -238,6 +239,12 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void show(Screen next, View content) {
+        if (screen == Screen.ONLINE && next != Screen.ONLINE && browser != null) {
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(browser.getWindowToken(), 0);
+            browser.clearFocus();
+            root.setFocusableInTouchMode(true);
+            root.requestFocus();
+        }
         screenVersion++;
         screen = next;
         if (next != Screen.TEXT) {

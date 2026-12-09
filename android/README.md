@@ -44,4 +44,4 @@ macOS 或 Linux 使用 `./gradlew assembleDebug`。调试 APK 使用本机调试
 
 ## 许可
 
-`android/` 下的 Novels.db Android 源码、图标、配置和文档使用 [MIT 许可](LICENSE)。随项目提交的 [Gradle Wrapper](https://github.com/gradle/gradle/tree/v9.3.1) 脚本 `gradlew`、`gradlew.bat` 和 `gradle/wrapper/gradle-wrapper.jar` 使用 [Apache License 2.0](gradle/wrapper/LICENSE)。实例提供的服务端、WebUI 与阅读资源适用各自的[来源与许可](../docs/third-party.md)。
+`android/` 下的 Novels.db Android 源码、图标、配置和文档使用 [MIT 许可](LICENSE)，APK 内附同一份许可文本。随项目提交的 [Gradle Wrapper](https://github.com/gradle/gradle/tree/v9.3.1) 脚本 `gradlew`、`gradlew.bat` 和 `gradle/wrapper/gradle-wrapper.jar` 使用 [Apache License 2.0](gradle/wrapper/LICENSE)。实例提供的服务端、WebUI 与阅读资源适用各自的[来源与许可](../docs/third-party.md)。
