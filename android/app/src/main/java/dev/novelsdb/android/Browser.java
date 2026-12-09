@@ -136,6 +136,8 @@ final class Browser extends WebView {
     }
 
     private final class Navigation extends WebViewClient {
+        private boolean showedLogin;
+
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             if (request.isForMainFrame()) return navigate(request.getUrl(), false);
             String scheme = request.getUrl().getScheme();
@@ -145,6 +147,19 @@ final class Browser extends WebView {
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
             host.readerChanged("");
+        }
+
+        @Override public void onPageCommitVisible(WebView view, String url) {
+            URI page = parse(url);
+            String route = page == null ? "" : instance.route(page);
+            boolean login = route.equals("/login");
+            // Failed sign-ins stay on /login. Persist the server's cookie updates at the
+            // main-page commit, before the user can switch to the offline shelf in this Activity.
+            if (route.equals("/logout") || (showedLogin && !route.isEmpty()
+                    && !login && !route.equals("/register"))) {
+                CookieManager.getInstance().flush();
+            }
+            showedLogin = login;
         }
 
         @Override public void onPageFinished(WebView view, String url) {
