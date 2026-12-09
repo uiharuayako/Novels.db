@@ -351,7 +351,8 @@ const canRestoreSavedPosition = (item, position) => {
   return true;
 };
 
-const isMobileViewport = () => window.matchMedia('(max-width: 700px)').matches;
+const isAndroidReader = () => document.documentElement.hasAttribute('data-novels-android-reader');
+const isMobileViewport = () => isAndroidReader() || window.matchMedia('(max-width: 700px)').matches;
 const isTouchDevice = () => window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 const syncViewportHeight = () => {
   const viewport = window.visualViewport;
@@ -2094,6 +2095,28 @@ const bindTouchNavigationTarget = (target, widthProvider) => {
     const absDy = Math.abs(dy);
     const swipeThreshold = Math.max(48, width * 0.12);
     const canPage = isPagedReaderMode(state.readerMode);
+
+    if (isAndroidReader()) {
+      const doc = target.ownerDocument || target;
+      const hasSelection = doc.getSelection()?.isCollapsed === false;
+      const canTurn = !touchState.interactive && !hasSelection && shouldHandleStageKey(event);
+      resetTouchState();
+      if (!canTurn) return;
+      const horizontalSwipe = absDx >= swipeThreshold && absDx > absDy * 1.3;
+      const tap = duration <= 280 && absDx < 12 && absDy < 12;
+      if (!horizontalSwipe && !tap) return;
+      const x = touch.clientX / width;
+      const frameTop = doc.defaultView?.frameElement?.getBoundingClientRect().top ?? 0;
+      if (tap && x >= 0.35 && x <= 0.65 && touch.clientY + frameTop <= 72) {
+        toggleToolbar();
+        return;
+      }
+      if (state.isOpening || !state.current) return;
+      const direction = (horizontalSwipe ? dx > 0 : x < 0.25) ? -1 : 1;
+      if (canPage) void turnPage(direction);
+      else scrollReadingViewport(direction);
+      return;
+    }
 
     if (canPage && absDx >= swipeThreshold && absDx > absDy * 1.3) {
       resetTouchState();

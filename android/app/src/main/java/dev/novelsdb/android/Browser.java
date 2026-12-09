@@ -33,6 +33,7 @@ final class Browser extends WebView {
         boolean openReaderLink(URI page);
         void pageCommitted(String route, boolean signedIn);
         void download(URI url);
+        void downloadReader();
         void pickUpload(ValueCallback<Uri[]> callback, String[] accept);
         void message(String text);
     }
@@ -173,7 +174,17 @@ final class Browser extends WebView {
         private boolean showedLogin;
 
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            if (request.isForMainFrame()) return navigate(request.getUrl(), false, request.hasGesture() || request.isRedirect());
+            if (request.isForMainFrame()) {
+                if ("novels-reader://download".equals(request.getUrl().toString())) {
+                    URI current = parse(view.getUrl());
+                    String route = current == null ? "" : instance.route(current);
+                    if (request.hasGesture() && (route.equals("/reader") || route.matches("/s/[A-Za-z0-9_-]{64}"))) {
+                        host.downloadReader();
+                    }
+                    return true;
+                }
+                return navigate(request.getUrl(), false, request.hasGesture() || request.isRedirect());
+            }
             String scheme = request.getUrl().getScheme();
             return !("https".equals(scheme) || "http".equals(scheme) || "about".equals(scheme)
                 || "blob".equals(scheme) || "data".equals(scheme));

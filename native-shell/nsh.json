@@ -15,9 +15,7 @@
       "novels.openDiscovery",
       "novels.openFile",
       "novels.openBook",
-      "novels.manageBook",
-      "novels.turn",
-      "novels.download"
+      "novels.manageBook"
     ]
   }
 }

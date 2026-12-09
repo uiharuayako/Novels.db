@@ -12,10 +12,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.Layout;
 import android.util.Log;
+import android.view.GestureDetector;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
@@ -59,6 +63,8 @@ public final class MainActivity extends Activity implements Browser.Host {
     private String readerMode = "";
     private String controls;
     private boolean ink;
+    private boolean volumePageKeys;
+    private boolean immersiveReading;
     private boolean downloading;
     private boolean switchingInstance;
     private enum Screen { DISCOVER, FILES, SHELF, HISTORY, MORE, ANALYSIS, WEB, TEXT }
@@ -125,6 +131,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             throw new IllegalStateException("Cannot load packaged reader controls", error);
         }
         ink = prefs.getBoolean("ink", false);
+        volumePageKeys = prefs.getBoolean("volumePageKeys", false);
         String address = prefs.getString("instance", "");
         if (!address.isEmpty()) instance = Instance.parse(address);
         if (saved != null) exportId = saved.getString("exportId");
@@ -198,12 +205,13 @@ public final class MainActivity extends Activity implements Browser.Host {
         });
         shell.handle("novels.saveSettings", (data, reply) -> {
             if (!(data instanceof Map<?, ?> fields) || !(fields.get("address") instanceof String entered)
-                    || !(fields.get("ink") instanceof Boolean enabled)) {
+                    || !(fields.get("ink") instanceof Boolean enabled)
+                    || !(fields.get("volumePageKeys") instanceof Boolean useVolume)) {
                 reply.reject("无法读取设置。");
                 return;
             }
             try {
-                saveSettings(entered, enabled);
+                saveSettings(entered, enabled, useVolume);
                 reply.resolve(null);
             } catch (IllegalArgumentException error) {
                 reply.reject(error.getMessage());
@@ -261,22 +269,6 @@ public final class MainActivity extends Activity implements Browser.Host {
         });
         shell.handle("novels.manageBook", (data, reply) -> {
             withBook(data, this::bookActions);
-            reply.resolve(null);
-        });
-        shell.handle("novels.turn", (data, reply) -> {
-            if (!settingsOpen && data instanceof Number value) {
-                int direction = value.intValue();
-                if (direction == -1 || direction == 1) {
-                    if (screen == Screen.TEXT) turnOffline(direction);
-                    else if (screen == Screen.WEB && browser != null && ink && !readerMode.isEmpty()) {
-                        browser.turn(direction);
-                    }
-                }
-            }
-            reply.resolve(null);
-        });
-        shell.handle("novels.download", (data, reply) -> {
-            if (!settingsOpen && screen == Screen.WEB && browser != null) downloadReader();
             reply.resolve(null);
         });
     }
@@ -359,6 +351,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         state.put("tab", activeTab().name().toLowerCase(Locale.ROOT));
         state.put("address", instance == null ? "" : instance.base.toString());
         state.put("ink", ink);
+        state.put("volumePageKeys", volumePageKeys);
         state.put("switching", switchingInstance);
         state.put("loginRequired", loginRequired);
         state.put("opening", opening);
@@ -395,17 +388,39 @@ public final class MainActivity extends Activity implements Browser.Host {
                 state.put("shelfError", shelfError);
             }
             case TEXT -> {
-                state.put("title", openBook.name);
                 state.put("page", pages == null ? 0 : pages.pageNumber());
-                state.put("canTurnBack", pages != null && pages.canTurnBack());
-                state.put("canTurnForward", pages != null && pages.canTurnForward(textPage));
+                state.put("percent", pages == null ? 0 : pages.progress(textPage));
             }
             default -> { }
         }
         return state;
     }
 
+    private boolean isReading() {
+        return !settingsOpen && (screen == Screen.TEXT || (screen == Screen.WEB && browser != null && !readerMode.isEmpty()));
+    }
+
+    private void updateReadingFullscreen() {
+        boolean readingNow = isReading();
+        if (readingNow == immersiveReading) return;
+        immersiveReading = readingNow;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (readingNow) controller.hide(WindowInsets.Type.systemBars());
+                else controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            int appearance = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (readingNow) appearance |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            getWindow().getDecorView().setSystemUiVisibility(appearance);
+        }
+    }
+
     private void publish() {
+        updateReadingFullscreen();
         root.setBackgroundColor(paper());
         getWindow().setStatusBarColor(chrome());
         getWindow().setNavigationBarColor(chrome());
@@ -493,7 +508,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         publish();
     }
 
-    private void saveSettings(String entered, boolean enabled) {
+    private void saveSettings(String entered, boolean enabled, boolean useVolume) {
         if (!settingsOpen || switchingInstance) return;
         entered = entered.trim();
         if (entered.isEmpty() && instance != null) throw new IllegalArgumentException("请输入实例地址。");
@@ -501,7 +516,8 @@ public final class MainActivity extends Activity implements Browser.Host {
         boolean reconnect = next != null && (instance == null || !next.base.equals(instance.base));
         if (reconnect) instance = next;
         ink = enabled;
-        prefs.edit().putBoolean("ink", ink).apply();
+        volumePageKeys = useVolume;
+        prefs.edit().putBoolean("ink", ink).putBoolean("volumePageKeys", volumePageKeys).apply();
         if (reconnect) {
             connectNewInstance();
         } else {
@@ -825,7 +841,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void openOffline(Library.Book book) {
         readerReturn = activeTab();
-        textPage = new TextView(this);
+        textPage = new ReaderPageView();
         textPage.setText("正在打开文件…");
         textPage.setTextSize(19);
         textPage.setTextColor(primaryText());
@@ -868,6 +884,62 @@ public final class MainActivity extends Activity implements Browser.Host {
                 });
             }
         });
+    }
+
+    private final class ReaderPageView extends TextView {
+        private final GestureDetector gestures;
+        private int tapDirection = 1;
+
+        ReaderPageView() {
+            super(MainActivity.this);
+            setClickable(true);
+            gestures = new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent event) { return true; }
+
+                @Override public boolean onSingleTapUp(MotionEvent event) {
+                    tapDirection = event.getX() < getWidth() * 0.25f ? -1 : 1;
+                    return performClick();
+                }
+
+                @Override public boolean onFling(MotionEvent start, MotionEvent finish, float vx, float vy) {
+                    if (start == null || finish == null) return false;
+                    float dx = finish.getX() - start.getX();
+                    float dy = finish.getY() - start.getY();
+                    if (Math.abs(dx) < Math.max(dp(48), getWidth() * 0.12f)
+                            || Math.abs(dx) <= Math.abs(dy) * 1.3f) return false;
+                    turnOffline(dx < 0 ? 1 : -1);
+                    return true;
+                }
+            });
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            gestures.onTouchEvent(event);
+            return true;
+        }
+
+        @Override public boolean performClick() {
+            super.performClick();
+            turnOffline(tapDirection);
+            tapDirection = 1;
+            return true;
+        }
+
+        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, "向后翻页"));
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "向前翻页"));
+        }
+
+        @Override public boolean performAccessibilityAction(int action, Bundle arguments) {
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                turnOffline(action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ? -1 : 1);
+                return true;
+            }
+            return super.performAccessibilityAction(action, arguments);
+        }
     }
 
     private void turnOffline(int direction) {
@@ -990,7 +1062,8 @@ public final class MainActivity extends Activity implements Browser.Host {
         return new Transfers(instance, library, agent);
     }
 
-    private void downloadReader() {
+    @Override public void downloadReader() {
+        if (!isReading() || screen != Screen.WEB) return;
         String url = browser.getUrl();
         if (url == null || readerMode.isEmpty()) return;
         boolean folder = "folder".equals(readerMode);
@@ -1061,13 +1134,21 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        int key = event.getKeyCode();
-        if (!settingsOpen && screen == Screen.TEXT && event.hasNoModifiers()
-                && (key == KeyEvent.KEYCODE_PAGE_UP || key == KeyEvent.KEYCODE_PAGE_DOWN)) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                turnOffline(key == KeyEvent.KEYCODE_PAGE_UP ? -1 : 1);
+        if (isReading() && event.hasNoModifiers()) {
+            int direction = switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_LEFT -> -1;
+                case KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> 1;
+                case KeyEvent.KEYCODE_VOLUME_UP -> volumePageKeys ? -1 : 0;
+                case KeyEvent.KEYCODE_VOLUME_DOWN -> volumePageKeys ? 1 : 0;
+                default -> 0;
+            };
+            if (direction != 0) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    if (screen == Screen.TEXT) turnOffline(direction);
+                    else browser.turn(direction);
+                }
+                return true;
             }
-            return true;
         }
         return super.dispatchKeyEvent(event);
     }

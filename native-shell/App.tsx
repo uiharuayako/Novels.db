@@ -19,6 +19,7 @@ type State = {
   tab: Tab;
   address: string;
   ink: boolean;
+  volumePageKeys: boolean;
   switching: boolean;
   loginRequired: boolean;
   opening: string;
@@ -28,10 +29,8 @@ type State = {
   readingTotal?: number;
   downloadTotal?: number;
   shelfError?: boolean;
-  title?: string;
   page?: number;
-  canTurnBack?: boolean;
-  canTurnForward?: boolean;
+  percent?: number;
   searchQuery?: string;
   searchItems?: SearchHit[];
   searchLoading?: boolean;
@@ -355,15 +354,41 @@ function Analysis(props: {
   );
 }
 
+function PreferenceToggle(props: { label: string; checked: boolean; toggle: () => void; theme: Theme }) {
+  return (
+    <View role="checkbox" accessibilityLabel={props.label}
+      accessibilityState={{ checked: props.checked }} onPress={props.toggle}
+      activeStyle={{ backgroundColor: props.theme.pressed }}
+      style={{
+        flexDirection: "row", alignItems: "center", gap: 12, padding: 12,
+        minHeight: 48, borderRadius: 8, borderWidth: 1, borderColor: props.theme.border,
+        backgroundColor: props.theme.chrome,
+      }}>
+      <View style={{
+        width: 22, height: 22, borderWidth: 1, borderRadius: 4,
+        borderColor: props.theme.accent, backgroundColor: props.checked ? props.theme.accent : props.theme.chrome,
+        alignItems: "center", justifyContent: "center",
+      }}>
+        <If when={props.checked}>
+          <Text style={{ color: props.theme.onAccent, fontSize: 14 }}>✓</Text>
+        </If>
+      </View>
+      <Text style={{ color: props.theme.text, fontSize: 15, flex: 1 }}>{props.label}</Text>
+    </View>
+  );
+}
+
 function Settings(props: {
   theme: Theme;
   address: string;
   ink: boolean;
+  volumePageKeys: boolean;
   cancel: () => void;
   home: () => void;
 }) {
   const address = signal(props.address);
   const enabled = signal(props.ink);
+  const volume = signal(props.volumePageKeys);
   const error = signal("");
   const saving = signal(false);
   const save = async () => {
@@ -371,7 +396,7 @@ function Settings(props: {
     Keyboard.dismiss();
     saving.set(true);
     try {
-      await host.call("novels.saveSettings", { address: address(), ink: enabled() });
+      await host.call("novels.saveSettings", { address: address(), ink: enabled(), volumePageKeys: volume() });
     } catch (cause) {
       error.set(cause instanceof Error ? cause.message : "无法保存设置。");
     } finally {
@@ -399,26 +424,10 @@ function Settings(props: {
           <Text role="alert" style={{ fontSize: 14, color: props.theme.error }}>{error()}</Text>
         </If>
         <Text style={{ fontSize: 14, color: props.theme.muted }}>局域网 HTTP 不加密，请仅在可信网络使用。</Text>
-        <View role="checkbox" accessibilityLabel="墨水屏模式 · 高对比灰阶"
-          accessibilityState={{ checked: enabled() }}
-          onPress={() => enabled.set(!enabled())}
-          activeStyle={{ backgroundColor: props.theme.pressed }}
-          style={{
-            flexDirection: "row", alignItems: "center", gap: 12, marginVertical: 8, padding: 12,
-            minHeight: 48, borderRadius: 8, borderWidth: 1, borderColor: props.theme.border,
-            backgroundColor: props.theme.chrome,
-          }}>
-          <View style={{
-            width: 22, height: 22, borderWidth: 1, borderRadius: 4,
-            borderColor: props.theme.accent, backgroundColor: enabled() ? props.theme.accent : props.theme.chrome,
-            alignItems: "center", justifyContent: "center",
-          }}>
-            <If when={enabled()}>
-              <Text style={{ color: props.theme.onAccent, fontSize: 14 }}>✓</Text>
-            </If>
-          </View>
-          <Text style={{ color: props.theme.text, fontSize: 15, flex: 1 }}>墨水屏模式 · 高对比灰阶</Text>
-        </View>
+        <PreferenceToggle theme={props.theme} label="墨水屏模式 · 高对比灰阶"
+          checked={enabled()} toggle={() => enabled.set(!enabled())} />
+        <PreferenceToggle theme={props.theme} label="阅读时用音量键翻页"
+          checked={volume()} toggle={() => volume.set(!volume())} />
         <View style={{ flexDirection: "row", gap: 8 }}>
           <Action label="取消" theme={props.theme} onPress={props.cancel} fill />
           <Action label="保存" theme={props.theme} onPress={save} primary fill disabled={saving()} />
@@ -428,15 +437,6 @@ function Settings(props: {
         </If>
       </View>
     </Scroll>
-  );
-}
-
-function ActionBar(props: { theme: Theme; children: JSX.Element }) {
-  return (
-    <View style={{
-      flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingVertical: 6,
-      backgroundColor: props.theme.chrome,
-    }}>{props.children}</View>
   );
 }
 
@@ -466,8 +466,7 @@ function App() {
   const isText = () => state().screen === "text";
   const isWeb = () => state().screen === "web";
   const isDiscover = () => state().screen === "discover";
-  const previous = () => call("novels.turn", -1);
-  const next = () => call("novels.turn", 1);
+  const isReading = () => isText() || (isWeb() && state().readingOnline);
   const open = (id: string) => call("novels.openBook", id);
   const manage = (id: string) => call("novels.manageBook", id);
   const search = () => {
@@ -508,33 +507,18 @@ function App() {
         <Analysis theme={theme()} state={state()} showShelf={() => navigate("shelf")} open={open} />
       </If>
       <If when={state().screen === "settings"}>
-        <Settings theme={theme()} address={state().address} ink={state().ink}
+        <Settings theme={theme()} address={state().address} ink={state().ink} volumePageKeys={state().volumePageKeys}
           cancel={() => navigate("cancelSettings")} home={() => web("home")} />
-      </If>
-      <If when={isText()}>
-        <Text role="header" style={{ fontSize: 16, numberOfLines: 1, fontWeight: "700", color: theme().text,
-          paddingHorizontal: 18, paddingTop: 9, paddingBottom: 8 }}>{state().title}</Text>
       </If>
       <If when={isText() || isWeb()}>
         <Document style={{ flex: 1 }} />
       </If>
       <If when={isText()}>
-        <ActionBar theme={theme()}>
-          <Action theme={theme()} label="上一页" onPress={previous} fill disabled={!state().canTurnBack} />
-          <Text accessibilityLiveRegion="polite" style={{ flex: 1, textAlign: "center", fontSize: 14, color: theme().text }}>
-            {state().page ? "第 " + state().page + " 页" : ""}
+        <View style={{ alignItems: "center", paddingVertical: 7, backgroundColor: theme().paper }}>
+          <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: theme().muted }}>
+            {state().page ? `第 ${state().page} 页 · ${state().percent ?? 0}%` : ""}
           </Text>
-          <Action theme={theme()} label="下一页" onPress={next} fill disabled={!state().canTurnForward} />
-        </ActionBar>
-      </If>
-      <If when={isWeb() && state().readingOnline}>
-        <ActionBar theme={theme()}>
-          <If when={state().ink}>
-            <Action theme={theme()} label="上一页" onPress={previous} fill />
-            <Action theme={theme()} label="下一页" onPress={next} fill />
-          </If>
-          <Action theme={theme()} label="下载原件" onPress={() => call("novels.download")} fill />
-        </ActionBar>
+        </View>
       </If>
       <If when={state().opening}>
         <Text accessibilityLiveRegion="polite" style={{
@@ -544,23 +528,25 @@ function App() {
       <If when={commandError()}>
         <Text role="alert" style={{ color: theme().error, padding: 8 }}>{commandError()}</Text>
       </If>
-      <View role="tablist" style={{
-        flexDirection: "row", gap: 4, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme().chrome,
-      }}>
-        {tabs.map((tab) => (
-          <Button role="tab" accessibilityLabel={tab.title}
-            selected={state().tab === tab.name} onPress={() => navigate(tab.name)}
-            activeStyle={{ backgroundColor: theme().pressed }} selectedStyle={{ backgroundColor: theme().selected }}
-            style={{ flex: 1, minHeight: 60, alignItems: "center", justifyContent: "center", gap: 3, borderRadius: 12 }}>
-            <Image src={tab.icon}
-              style={{ width: 22, height: 22, tintColor: state().tab === tab.name ? theme().accent : theme().muted }} />
-            <Text style={{
-              fontSize: 12, color: state().tab === tab.name ? theme().accent : theme().muted,
-              fontWeight: state().tab === tab.name ? "700" : "400",
-            }}>{tab.title}</Text>
-          </Button>
-        ))}
-      </View>
+      <If when={!isReading()}>
+        <View role="tablist" style={{
+          flexDirection: "row", gap: 4, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme().chrome,
+        }}>
+          {tabs.map((tab) => (
+            <Button role="tab" accessibilityLabel={tab.title}
+              selected={state().tab === tab.name} onPress={() => navigate(tab.name)}
+              activeStyle={{ backgroundColor: theme().pressed }} selectedStyle={{ backgroundColor: theme().selected }}
+              style={{ flex: 1, minHeight: 60, alignItems: "center", justifyContent: "center", gap: 3, borderRadius: 12 }}>
+              <Image src={tab.icon}
+                style={{ width: 22, height: 22, tintColor: state().tab === tab.name ? theme().accent : theme().muted }} />
+              <Text style={{
+                fontSize: 12, color: state().tab === tab.name ? theme().accent : theme().muted,
+                fontWeight: state().tab === tab.name ? "700" : "400",
+              }}>{tab.title}</Text>
+            </Button>
+          ))}
+        </View>
+      </If>
     </View>
   );
 }
