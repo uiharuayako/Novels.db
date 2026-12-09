@@ -2,7 +2,7 @@
 <main id="main-content" tabindex="-1" class="account-page">
   <p class="account-eyebrow">LIBRARY MEMBERS</p>
   <h1>账号管理</h1>
-  <p class="account-muted">管理员管理账号，所有账号共享文档库。此处不提供其他账号的个人历史。</p>
+  <p class="account-muted">管理员可以管理账号并查看各账号保留的搜索、阅读和登录记录。所有账号共享文档库。</p>
   %if saved:
   <p class="account-notice" role="status">账号操作已完成；角色、状态或密码变更后，相关账号需重新登录。</p>
   %end
@@ -37,6 +37,7 @@
       <h3>{{user.get('display_name') or user['username']}} <small>@{{user['username']}}</small></h3>
       <p>{{'管理员' if user['role'] == 'admin' else '普通用户'}} · {{'已启用' if user['status'] == 'active' else '已停用'}}{{' · 待更换初始密码' if user.get('must_change_password') else ''}}</p>
       <div class="account-actions">
+        <a class="account-button account-secondary" href="{{app_url('/admin/users/' + user['id'] + '/activity')}}">查看活动记录</a>
         <form method="post" action="{{app_url('/admin/users/' + user['id'] + '/update')}}"><input type="hidden" name="csrf" value="{{account_csrf()}}"><input type="hidden" name="action" value="{{'disable' if user['status'] == 'active' else 'enable'}}"><button class="account-secondary" type="submit">{{'停用' if user['status'] == 'active' else '启用'}}</button></form>
         <form method="post" action="{{app_url('/admin/users/' + user['id'] + '/update')}}" data-confirm="修改角色将撤销该账号的登录会话，是否继续？"><input type="hidden" name="csrf" value="{{account_csrf()}}"><input type="hidden" name="action" value="role"><input type="hidden" name="role" value="{{'member' if user['role'] == 'admin' else 'admin'}}"><button class="account-secondary" type="submit">{{'设为普通用户' if user['role'] == 'admin' else '设为管理员'}}</button></form>
         <form method="post" action="{{app_url('/admin/users/' + user['id'] + '/update')}}" data-confirm="永久删除此账号及其个人数据？此操作无法撤销。"><input type="hidden" name="csrf" value="{{account_csrf()}}"><input type="hidden" name="action" value="delete"><button class="account-danger" type="submit">删除账号</button></form>

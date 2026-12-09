@@ -221,6 +221,50 @@ def test_history_and_session_ids_cannot_cross_accounts(store, users):
     assert any(item['id'] == other_session['id'] for item in store.list_sessions(admin['id']))
 
 
+def test_activity_pages_enforce_roles_and_show_existing_history(store, users):
+    admin, member = users
+    query = {'query': 'member private search'}
+    event = store.begin_search(member['id'], query, {}, 'v1')
+    store.complete_search(member['id'], event, query, {}, 2)
+    book = store.register_document('library', 'file:///books/a.txt', '/books/a.txt', title='Member Book', format='txt')
+    settings = store.get_settings(member['id'])
+    store.open_reading(member['id'], book['id'], settings['reading_epoch'], settings['progress_epoch'])
+    store.authenticate('member', PASSWORD, address='203.0.113.8', device_label='Member browser')
+
+    member_client = make_app(store)
+    login(member_client)
+    member_client.get('/admin/users/' + member['id'] + '/activity', status=403)
+    member_client.get('/admin/users/' + admin['id'] + '/activity?tab=login', status=403)
+    personal = member_client.get('/account/logins?user_id=' + admin['id']).text
+    assert 'Member browser' in personal and '203.0.113.8' in personal
+
+    admin_client = make_app(store)
+    login(admin_client, 'admin')
+    path = '/admin/users/' + member['id'] + '/activity'
+    assert 'Member Book' in admin_client.get(path).text
+    assert 'member private search' in admin_client.get(path + '?tab=search').text
+    assert 'Member browser' in admin_client.get(path + '?tab=login').text
+    assert 'Member browser' not in admin_client.get('/account/logins').text
+    admin_client.get('/admin/users/missing/activity', status=404)
+    store.update_user(admin['id'], member['id'], 'disable')
+    assert 'Member Book' in admin_client.get(path).text
+
+
+@pytest.mark.parametrize('trusted,expected', [(False, '10.0.0.9'), (True, '203.0.113.6')])
+def test_login_history_uses_trusted_proxy_address(store, users, monkeypatch, trusted, expected):
+    monkeypatch.setenv('RECOLL_WEBUI_TRUSTED_PROXIES', '10.0.0.9/32' if trusted else '')
+    client = make_app(store)
+    page = client.get('/login')
+    form = page.forms[0]
+    form['username'], form['password'] = 'member', PASSWORD
+    form.submit(headers={'X-Forwarded-For': '203.0.113.6', 'User-Agent': 'Test terminal'},
+                extra_environ={'REMOTE_ADDR': '10.0.0.9'})
+    assert expected in client.get('/account/logins').text
+    assert 'Test terminal' in client.get('/account/logins').text
+    client.post('/logout', {'csrf': csrf(client)})
+    assert store.list_logins(users[1]['id'])['items'][0]['address'] == expected
+
+
 def test_tokens_are_bound_to_user_session_and_purpose(store, users):
     first, second = make_app(store), make_app(store)
     login(first)

@@ -445,6 +445,13 @@ def install(app, store, callbacks=None):
                       sessions=store.list_sessions(current_user()['id']), session=current_session(),
                       saved=bottle.request.query.get('saved') == '1')
 
+    @app.get('/account/logins')
+    @guarded
+    def account_logins():
+        records = store.list_logins(current_user()['id'], cursor=bottle.request.query.get('cursor') or None)
+        return render('account_activity', target=current_user(), kind='login', records=records, admin_view=False,
+                      next_url=app_url('/account/logins?') + urlencode({'cursor': records['next_cursor']}) if records.get('next_cursor') else '')
+
     @app.get('/account/password')
     def password():
         return render('account_password', forced=bool(current_user().get('must_change_password')))
@@ -513,6 +520,22 @@ def install(app, store, callbacks=None):
         return render('account_admin', users=store.list_users(), saved=bottle.request.query.get('saved') == '1',
                       registration=store.registration_settings(),
                       registration_saved=bottle.request.query.get('registration_saved') == '1')
+
+    @app.get('/admin/users/<target_id>/activity')
+    @guarded
+    def admin_activity(target_id):
+        admin_user()
+        target = next((user for user in store.list_users() if user['id'] == target_id), None)
+        if not target:
+            _fail(404, 'not_found', '账号不存在。')
+        kind = bottle.request.query.get('tab', 'reading')
+        if kind not in ('reading', 'search', 'login'):
+            kind = 'reading'
+        cursor = bottle.request.query.get('cursor') or None
+        records = {'reading': store.list_readings, 'search': store.list_searches, 'login': store.list_logins}[kind](target_id, cursor=cursor)
+        base = '/admin/users/' + target_id + '/activity'
+        return render('account_activity', target=target, kind=kind, records=records, admin_view=True,
+                      next_url=app_url(base + '?') + urlencode({'tab': kind, 'cursor': records['next_cursor']}) if records.get('next_cursor') else '')
 
     @app.post('/admin/registration')
     @guarded
