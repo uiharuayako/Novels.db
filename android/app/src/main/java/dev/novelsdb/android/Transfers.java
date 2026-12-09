@@ -87,6 +87,11 @@ final class Transfers {
         return requestJson(endpoint, null, null);
     }
 
+    void recordReadingOpen(String documentId, String readId, String csrf) throws IOException, JSONException {
+        JSONObject body = new JSONObject().put("document_id", documentId).put("read_id", readId);
+        requestJson(instance.base.resolve("api/leaderboard/open"), body, csrf);
+    }
+
     JSONObject requestJson(URI endpoint, JSONObject body, String csrf) throws IOException, JSONException {
         HttpURLConnection response = open(endpoint);
         try {

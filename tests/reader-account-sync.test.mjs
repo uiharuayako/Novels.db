@@ -71,6 +71,27 @@ test('metadata preparation never records an open; explicit reopen updates folder
   assert.equal(calls.filter((call) => call.url.endsWith('/open')).length, 2);
 });
 
+test('reflow and retry retain the same receipt while an explicit reopen gets a new receipt', async () => {
+  let opens = 0;
+  const { sync, calls } = fixture(call => {
+    if (call.method === 'GET') return response(row());
+    if (++opens === 1) throw new Error('lost response');
+    return response({ progress: row(), settings });
+  });
+  await sync.prepare(item);
+  await sync.rendered(item);
+  await sync.prepare(item, { reflow: true });
+  await sync.rendered(item);
+  await sync.prepare(item, { reflow: true });
+  await sync.rendered(item);
+  await sync.prepare(item);
+  await sync.rendered(item);
+  const receipts = calls.filter(call => call.url.endsWith('/open')).map(call => call.data.read_id);
+  assert.equal(receipts.length, 3);
+  assert.equal(receipts[0], receipts[1]);
+  assert.notEqual(receipts[1], receipts[2]);
+});
+
 test('a conflict pauses writes until the user explicitly takes over the latest revision', async () => {
   let writes = 0, reads = 0;
   const { sync, calls, statuses } = fixture((call) => {

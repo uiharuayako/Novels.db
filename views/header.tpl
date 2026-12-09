@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="{{app_url('/static/style.css')}}?v=reader-mobile-4">
     <link rel="stylesheet" href="{{app_url('/static/accounts.css')}}?v=novels-db-1">
-    <link rel="stylesheet" href="{{app_url('/static/app-ui.css')}}?v=novels-db-1">
+    <link rel="stylesheet" href="{{app_url('/static/app-ui.css')}}?v=leaderboard-1">
     <script src="{{app_url('/static/jquery.js')}}"></script>
     <script src="{{app_url('/static/extra.js')}}?v=history-dates-1"></script>
     <script src="{{app_url('/static/jdpicker.js')}}"></script>
@@ -28,6 +28,7 @@
 <nav class="account-nav" aria-label="主要导航">
     <a href="{{app_url('/')}}" aria-current="{{'page' if current_path in ('/', '/results', '/search') else 'false'}}">发现文档</a>
     <a href="{{app_url('/files')}}" aria-current="{{'page' if current_path.startswith('/files') else 'false'}}">文件浏览</a>
+    <a href="{{app_url('/leaderboard')}}" aria-current="{{'page' if current_path == '/leaderboard' else 'false'}}">排行榜</a>
     <a href="{{app_url('/character-lookup')}}" aria-current="{{'page' if current_path.startswith('/character-lookup') else 'false'}}">词库速查</a>
     <a href="{{app_url('/bookshelf')}}" aria-current="{{'page' if current_path == '/bookshelf' else 'false'}}">我的书架</a>
     <a href="{{app_url('/history')}}" aria-current="{{'page' if current_path == '/history' else 'false'}}">历史记录</a>

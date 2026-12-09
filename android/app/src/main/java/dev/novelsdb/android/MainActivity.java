@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -58,7 +59,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private SharedPreferences prefs;
     private Library library;
-    private Instance instance;
+    private volatile Instance instance;
     private Browser browser;
     private String readerMode = "";
     private String controls;
@@ -67,10 +68,12 @@ public final class MainActivity extends Activity implements Browser.Host {
     private boolean readingLayout;
     private boolean downloading;
     private boolean switchingInstance;
-    private enum Screen { DISCOVER, FILES, SHELF, HISTORY, MORE, ANALYSIS, WEB, TEXT }
+    private enum Screen { DISCOVER, FILES, LEADERBOARD, SHELF, HISTORY, MORE, ANALYSIS, WEB, TEXT }
     private Screen screen = Screen.DISCOVER;
     private Screen readerReturn = Screen.SHELF;
     private Screen webReturn = Screen.MORE;
+    private int leaderboardHistoryStart;
+    private boolean enteringLeaderboard;
 
     private NshView shell;
     private FrameLayout root;
@@ -277,6 +280,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         switch (target) {
             case "discover" -> showNative(Screen.DISCOVER);
             case "files" -> showNative(Screen.FILES);
+            case "leaderboard" -> showLeaderboard();
             case "shelf" -> showNative(Screen.SHELF);
             case "history" -> showNative(Screen.HISTORY);
             case "more" -> showNative(Screen.MORE);
@@ -292,6 +296,16 @@ public final class MainActivity extends Activity implements Browser.Host {
         show(next, null);
         if (next == Screen.FILES && directory == null && !directoryLoading && directoryError.isEmpty()) {
             loadDirectory(directoryPath, "");
+        }
+    }
+
+    private void showLeaderboard() {
+        if (instance == null) {
+            showNative(Screen.LEADERBOARD);
+        } else if (!switchingInstance && !(screen == Screen.WEB && webReturn == Screen.LEADERBOARD)) {
+            showWeb(instance.base.resolve("leaderboard"), Screen.LEADERBOARD);
+            enteringLeaderboard = true;
+            prefs.edit().putString("tab", "leaderboard").apply();
         }
     }
 
@@ -487,6 +501,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         webRead = null;
         watchedWebRead = null;
         webReturn = back;
+        enteringLeaderboard = false;
         show(Screen.WEB, browser);
         if (page != null || created) browser.loadUrl((page == null ? instance.base : page).toString());
     }
@@ -762,6 +777,10 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     @Override public void pageCommitted(String route, boolean signedIn) {
         if (screen != Screen.WEB) return;
+        if (enteringLeaderboard) {
+            leaderboardHistoryStart = browser.copyBackForwardList().getCurrentIndex();
+            enteringLeaderboard = false;
+        }
         if (route.equals("/login") && !signingIn && !loginRequired) {
             resetCatalog();
             loginRequired = true;
@@ -787,7 +806,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         if (book.isText()) {
             openOffline(book);
         } else if (tryOpenExternal(book)) {
-            reading.opened(book);
+            recordNativeOpen(book);
             publish();
         } else if (canReadOnline(book)) {
             openOnline(book);
@@ -869,7 +888,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                 onUi(() -> {
                     if (request != screenVersion) return;
                     pages = new TextPages(content);
-                    reading.opened(book);
+                    recordNativeOpen(book);
                     if (view.getWidth() > 0 && view.getHeight() > 0) {
                         pages.measure(view, resumeOffset);
                         refreshPage();
@@ -956,11 +975,29 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void openExternal(Library.Book book) {
         if (tryOpenExternal(book)) {
-            reading.opened(book);
+            recordNativeOpen(book);
             publish();
         } else {
             message("未安装可打开此格式的应用。可通过「管理」保存原件。");
         }
+    }
+
+    private void recordNativeOpen(Library.Book book) {
+        reading.opened(book);
+        if (!canReadOnline(book)) return;
+        Instance openedOn = instance;
+        Transfers client = transfers();
+        String readId = UUID.randomUUID().toString();
+        IO.execute(() -> {
+            try {
+                if (openedOn != instance) return;
+                String csrf = client.readJson(openedOn.base.resolve("api/account")).getString("csrf");
+                if (openedOn == instance) client.recordReadingOpen(book.origin.document(), readId, csrf);
+            } catch (IOException | JSONException error) {
+                Log.d("NovelsReader", "共享读次未确认，保留本机阅读记录 ("
+                    + error.getClass().getSimpleName() + ", " + status(error) + ")");
+            }
+        });
     }
 
     private boolean tryOpenExternal(Library.Book book) {
@@ -1158,8 +1195,18 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void goBack() {
         if (settingsOpen) closeSettings();
-        else if (screen == Screen.TEXT) showNative(readerReturn);
-        else if (screen == Screen.WEB && signingIn) showNative(webReturn);
+        else if (screen == Screen.TEXT && readerReturn == Screen.LEADERBOARD) {
+            showWeb(null, Screen.LEADERBOARD);
+            browser.reload();
+        } else if (screen == Screen.TEXT) showNative(readerReturn);
+        else if (screen == Screen.WEB && webReturn == Screen.LEADERBOARD) {
+            if (!enteringLeaderboard && browser.canGoBack()
+                    && browser.copyBackForwardList().getCurrentIndex() > leaderboardHistoryStart) {
+                browser.goBack();
+            } else {
+                showNative(Screen.DISCOVER);
+            }
+        } else if (screen == Screen.WEB && signingIn) showNative(webReturn);
         else if (screen == Screen.WEB && browser != null && browser.canGoBack()) browser.goBack();
         else if (screen == Screen.WEB) showNative(webReturn);
         else if (screen == Screen.ANALYSIS) showNative(Screen.MORE);

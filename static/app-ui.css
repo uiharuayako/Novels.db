@@ -10,7 +10,7 @@ body:not(.reader-page) button,body:not(.reader-page) input,body:not(.reader-page
 .app-brand{display:flex;align-items:center;gap:11px;font-size:21px;font-weight:700;letter-spacing:-.7px;white-space:nowrap}
 .app-brand-mark{display:block;flex:none;width:36px;height:36px;border-radius:8px}
 .app-brand-subtitle{font-weight:400;letter-spacing:-.5px;font-size:inherit;color:var(--app-muted)}
-.app-header .account-nav{display:flex;gap:7px;padding:0;border:0;background:none;flex-wrap:nowrap;margin-right:auto}
+.app-header .account-nav{display:flex;gap:7px;padding:0;border:0;background:none;flex-wrap:wrap;margin-right:auto}
 .app-header .account-nav a{display:flex;align-items:center;justify-content:center;min-height:44px;padding:9px 17px;border-radius:8px;color:var(--app-muted);font-size:14px;white-space:nowrap}
 .app-header .account-nav a:hover,.app-header .account-nav a[aria-current=page]{color:var(--app-accent);background:var(--app-soft)}
 .app-header .account-nav a[aria-current=page]{font-weight:650}
@@ -204,3 +204,17 @@ body.reader-page .app-header,body.reader-page>.app-skip-link{display:none}
 .app-filter-dates .jdpicker_w .date_selector{width:252px;max-width:calc(100vw - 16px)}
 .app-filter-dates .jdpicker_w .date_selector table{width:100%;margin-left:0}
 @media(min-width:601px) and (max-width:900px){.app-header-inner{flex-wrap:wrap;gap:12px}.app-header .account-nav{order:3;width:100%;margin-right:0;justify-content:space-between}.app-header .account-nav a{flex:1;padding:9px 6px}.app-user-menu{margin-left:auto}}
+
+.leaderboard-filters,.leaderboard-filters nav{display:flex;flex-wrap:wrap;gap:8px}
+.leaderboard-filters{justify-content:space-between;margin:0 0 20px}
+.leaderboard-list,.leaderboard-empty{margin:0;background:var(--app-paper);border:1px solid var(--app-line);border-radius:var(--app-radius)}
+.leaderboard-list{padding:0 20px 0 46px}
+.leaderboard-list li{padding:12px 0;border-bottom:1px solid var(--app-line)}
+.leaderboard-list li:last-child{border-bottom:0}
+.leaderboard-list li::marker,.leaderboard-count,.leaderboard-list small{color:var(--app-muted)}
+.leaderboard-row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.leaderboard-list a{min-height:44px;padding:2px 0 0;overflow-wrap:anywhere;color:var(--app-accent)}
+.leaderboard-list small{display:block;font-size:12px;margin-top:3px}
+.leaderboard-count{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.leaderboard-empty{padding:20px;color:var(--app-muted)}
+@media(max-width:600px){.app-header .account-nav{flex-wrap:wrap;justify-content:flex-start}.app-header .account-nav a{flex:0 0 auto;padding-inline:7px}}

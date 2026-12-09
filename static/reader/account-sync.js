@@ -74,7 +74,7 @@ export class ReaderAccountSync {
     }
   }
 
-  async prepare(item) {
+  async prepare(item, { reflow = false } = {}) {
     if (this.stopped || !item?.documentId || !item.openHandle || !this.account) return null;
     if (item.progressSupported === false) {
       let context = this.contexts.get(item.documentId);
@@ -87,11 +87,17 @@ export class ReaderAccountSync {
       return null;
     }
     const existing = this.contexts.get(item.documentId);
+    const receipt = (reflow && existing?.receipt) || {
+      id: Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join(''),
+    };
     if (existing?.loaded) {
       this.active = existing;
       existing.restored = false;
       existing.rendered = false;
-      existing.opened = false;
+      if (existing.receipt !== receipt) {
+        existing.receipt = receipt;
+        existing.opened = false;
+      }
       if (existing.blockedEpoch) return null;
       try {
         const data = await this.request(`${this.apiBase}/progress/${encodeURIComponent(item.documentId)}`);
@@ -128,7 +134,7 @@ export class ReaderAccountSync {
       return existing.position;
     }
     const context = { item, loaded: false, restored: false, rendered: false, opened: false,
-      revision: 0, epoch: null, position: null, latest: null, dirty: false,
+      receipt, revision: 0, epoch: null, position: null, latest: null, dirty: false,
       timer: null, inFlight: null, sequence: 0, pendingWrite: null, conflict: null, blocked: false };
     this.contexts.set(item.documentId, context);
     this.active = context;
@@ -171,13 +177,16 @@ export class ReaderAccountSync {
   }
 
   async recordOpen(context) {
-    if (!context.rendered || context.opened || context.opening || context.blockedEpoch || this.stopped) return;
-    context.opening = true;
+    if (!context.rendered || context.opened || context.blockedEpoch || this.stopped) return;
+    const receipt = context.receipt;
+    if (receipt.opening) return;
+    receipt.opening = true;
     try {
       const data = await this.request(`${this.apiBase}/open`, { body: {
-        handle: context.item.openHandle,
+        handle: context.item.openHandle, read_id: receipt.id,
         ...(context.folderKey ? { folderKey: context.folderKey } : {}),
       } });
+      if (context.receipt !== receipt) return;
       this.applySettings(data.settings, context);
       context.opened = true;
       if (context.loaded && data.progress && Number(data.progress.revision) !== context.revision) {
@@ -186,9 +195,9 @@ export class ReaderAccountSync {
         this.status('conflict', '其他设备已保存新的位置，请选择继续方式。', context);
       }
     } catch (error) {
-      this.handleError(error, context);
+      if (context.receipt === receipt) this.handleError(error, context);
     } finally {
-      context.opening = false;
+      receipt.opening = false;
     }
   }
 
