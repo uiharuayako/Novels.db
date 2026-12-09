@@ -1,0 +1,197 @@
+package dev.novelsdb.android;
+
+import android.net.Uri;
+import android.webkit.CookieManager;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+final class Transfers {
+    private static final Pattern EXTENDED_NAME = Pattern.compile(
+        "(?:^|;)\\s*filename\\*=UTF-8'[^']*'([^;]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HEADER_NAME = Pattern.compile(
+        "(?:^|;)\\s*filename\\s*=\\s*(?:\"([^\"]*)\"|([^;]*))", Pattern.CASE_INSENSITIVE);
+
+    record Source(URI url, String name, long size) {}
+    record Choice(String label, Source source) {}
+
+    // Only these exception messages are safe to show. Network errors can contain signed URLs.
+    static final class Problem extends IOException {
+        Problem(String message) { super(message); }
+    }
+
+    private final Instance instance;
+    private final Library library;
+    private final String userAgent;
+
+    Transfers(Instance instance, Library library, String userAgent) {
+        this.instance = instance;
+        this.library = library;
+        this.userAgent = userAgent;
+    }
+
+    List<Choice> readerChoices(URI page, boolean folder) throws IOException, JSONException {
+        String route = instance.route(page);
+        String api;
+        if (route.equals("/reader")) api = "api/reader";
+        else if (route.matches("/s/[A-Za-z0-9_-]{64}")) api = route.substring(1) + "/api";
+        else throw new Problem("请在实例内打开阅读页。");
+
+        Uri.Builder endpoint = Uri.parse(instance.base.resolve(api + (folder ? "/folder" : "/book"))
+            .toString()).buildUpon().encodedQuery(page.getRawQuery());
+        if (Uri.parse(page.toString()).getQueryParameter("resnum") == null) {
+            endpoint.appendQueryParameter("resnum", "0");
+        }
+        HttpURLConnection response = open(URI.create(endpoint.build().toString()));
+        try {
+            checkStatus(response);
+            if (!"application/json".equals(mediaType(response))) throw new Problem("实例未返回阅读清单。");
+            JSONObject payload;
+            try (InputStream body = response.getInputStream()) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                for (int count; (count = body.read(buffer)) != -1;) bytes.write(buffer, 0, count);
+                payload = new JSONObject(bytes.toString("UTF-8"));
+            }
+            List<Choice> choices = new ArrayList<>();
+            if (folder) {
+                JSONArray items = payload.getJSONArray("items");
+                for (int i = 0; i < items.length(); i++) choices.add(choice(items.getJSONObject(i)));
+            } else {
+                choices.add(choice(payload.getJSONObject("book")));
+            }
+            return choices;
+        } finally {
+            response.disconnect();
+        }
+    }
+
+    private Choice choice(JSONObject item) throws JSONException, IOException {
+        String name = safeName(item.getString("name"));
+        if (item.optBoolean("readOnlyPreview")) return new Choice(name, null);
+        URI url = instance.base.resolve(item.getString("url"));
+        long size = item.getLong("size");
+        if (!instance.route(url).matches("/api/reader/file/[^/]+") || size < 0) {
+            throw new Problem("实例未返回有效的原件地址。");
+        }
+        String path = item.optString("relativePath", item.optString("path"));
+        // Folder manifests can have relative paths, while book metadata may have absolute server paths.
+        String label = !path.isEmpty() && !path.startsWith("/") && !path.contains(":") ? path : name;
+        return new Choice(label, new Source(url, name, size));
+    }
+
+    Library.Book save(Source source) throws IOException {
+        HttpURLConnection response = open(source.url());
+        boolean pdf = false;
+        try {
+            int status = response.getResponseCode();
+            if (status == 303 && instance.route(source.url()).matches("/download/\\d+")) {
+                String location = response.getHeaderField("Location");
+                URI redirected = location == null ? source.url() : source.url().resolve(location);
+                if (instance.route(redirected).matches("/staticdoc/[^/]+")) {
+                    response.disconnect();
+                    response = open(redirected);
+                    pdf = true;
+                }
+            }
+            checkStatus(response);
+            String mime = mediaType(response);
+            String name = source.name();
+            if (pdf) {
+                if (!"application/pdf".equals(mime)) throw new Problem("实例未返回 PDF 文件。");
+                if (name == null) name = "document.pdf";
+            } else if (name == null) {
+                String disposition = response.getHeaderField("Content-Disposition");
+                if (disposition == null || !disposition.toLowerCase(Locale.ROOT).matches("attachment(\\s*;.*)?")) {
+                    throw new Problem("实例未返回可下载的附件。");
+                }
+                name = filename(disposition);
+            }
+            if (source.name() != null && ("text/html".equals(mime) || "application/xhtml+xml".equals(mime))
+                    && !Library.extension(name).matches("html?|xhtml|mhtml|mht")) {
+                throw new Problem("实例返回了网页，请确认登录状态。");
+            }
+            long length = response.getHeaderFieldLong("Content-Length", -1);
+            if (source.size() >= 0 && length >= 0 && source.size() != length) {
+                throw new Problem("文件大小已变化，请重新打开阅读页后下载。");
+            }
+            try (InputStream body = response.getInputStream()) {
+                return library.add(safeName(name), Library.mimeFor(name, mime), body,
+                    source.size() >= 0 ? source.size() : length);
+            }
+        } finally {
+            response.disconnect();
+        }
+    }
+
+    private HttpURLConnection open(URI url) throws IOException {
+        if (!instance.sameOrigin(url) || instance.route(url).isEmpty()) {
+            throw new Problem("已阻止下载非当前实例的地址。");
+        }
+        HttpURLConnection response = (HttpURLConnection) url.toURL().openConnection();
+        response.setInstanceFollowRedirects(false);
+        response.setConnectTimeout(15000);
+        response.setReadTimeout(30000);
+        response.setRequestProperty("User-Agent", userAgent);
+        response.setRequestProperty("Accept-Encoding", "identity");
+        String cookie = CookieManager.getInstance().getCookie(url.toString());
+        if (cookie != null) response.setRequestProperty("Cookie", cookie);
+        return response;
+    }
+
+    private static void checkStatus(HttpURLConnection response) throws IOException {
+        int status = response.getResponseCode();
+        if (status == 200) return;
+        if (status == 401 || (status >= 300 && status < 400)) {
+            throw new Problem("服务器要求登录或重定向了请求，请返回实例确认会话。");
+        }
+        if (status == 403) throw new Problem("没有下载权限或文件链接已失效，请重新打开文档。");
+        throw new Problem("实例下载失败（HTTP " + status + "）。");
+    }
+
+    private static String mediaType(HttpURLConnection response) {
+        String header = response.getContentType();
+        return header == null ? null : header.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String filename(String disposition) throws IOException {
+        Matcher extended = EXTENDED_NAME.matcher(disposition);
+        if (extended.find()) {
+            return URLDecoder.decode(extended.group(1).trim().replace("+", "%2B"), "UTF-8");
+        }
+        Matcher plain = HEADER_NAME.matcher(disposition);
+        if (!plain.find()) throw new Problem("服务器未提供附件文件名。");
+        String name = plain.group(1) != null ? plain.group(1) : plain.group(2).trim();
+        if (StandardCharsets.ISO_8859_1.newEncoder().canEncode(name)) {
+            try {
+                // Some deployments send UTF-8 inside the legacy quoted filename field.
+                return StandardCharsets.UTF_8.newDecoder()
+                    .decode(ByteBuffer.wrap(name.getBytes(StandardCharsets.ISO_8859_1))).toString();
+            } catch (CharacterCodingException error) {
+                return name;
+            }
+        }
+        return name;
+    }
+
+    private static String safeName(String name) {
+        String cleaned = name.replaceAll("[/\\\\\\p{Cntrl}]", "_").trim();
+        return cleaned.isEmpty() || cleaned.equals(".") || cleaned.equals("..") ? "document" : cleaned;
+    }
+}
