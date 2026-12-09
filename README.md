@@ -18,6 +18,8 @@
 
 ![Novels.db 发现页：全文搜索、继续阅读和小说推荐](docs/images/discovery.png)
 
+使用 Android 手机或墨水屏阅读器的用户可查看 [Novels.db Android 客户端](android/README.md)，连接已有实例并下载离线阅读。
+
 ## 从检索到阅读
 
 | 能力 | 你可以做什么 |

@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application' version '9.1.1'
+}
+
+android {
+    namespace 'dev.novelsdb.android'
+    compileSdk 37
+    enableKotlin = false
+
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/licenseAssets').get().asFile)
+
+    defaultConfig {
+        applicationId 'dev.novelsdb.android'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+def packageLicense = tasks.register('packageLicense', Sync) {
+    from(rootProject.layout.projectDirectory.file('LICENSE'))
+    into(layout.buildDirectory.dir('generated/licenseAssets'))
+}
+
+tasks.named('preBuild') {
+    dependsOn(packageLicense)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}

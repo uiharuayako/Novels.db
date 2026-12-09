@@ -12,6 +12,8 @@ The project targets search and reading across very large novel libraries. Capaci
 
 ![Novels.db discovery page with full-text search, recent reading and novel recommendations](docs/images/discovery.png)
 
+The [Novels.db Android client](android/README.md) connects to an existing instance and supports downloads, offline text reading and an E Ink mode.
+
 ## From search to reading
 
 | Feature | What it provides |
