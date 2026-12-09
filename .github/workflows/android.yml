@@ -1,0 +1,92 @@
+name: Android APK
+
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.sign.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Build release APK and run lint
+        working-directory: android
+        run: ./gradlew --no-daemon lintDebug assembleRelease
+      - name: Sign and verify APK
+        id: sign
+        if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          : "${KEYSTORE_BASE64:?Android release keystore secret is required}"
+          : "${KEYSTORE_PASSWORD:?Android release keystore password is required}"
+          sdk_tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          version=$("$sdk_tools/aapt" dump badging "$unsigned" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          keystore=$(mktemp "$RUNNER_TEMP/novels-android.XXXXXXXX")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          mkdir -p dist
+          apk="Novels.db-Android-$version.apk"
+          "$sdk_tools/apksigner" sign --ks "$keystore" --ks-key-alias novels-android \
+            --ks-pass env:KEYSTORE_PASSWORD --out "dist/$apk" "$unsigned"
+          "$sdk_tools/apksigner" verify --verbose --print-certs "dist/$apk"
+          (cd dist && sha256sum "$apk" > SHA256SUMS)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.sign.outcome == 'success'
+        with:
+          name: android-release
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-release
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          tag="android-v$VERSION"
+          gh release create "$tag" "dist/Novels.db-Android-$VERSION.apk" dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Novels.db Android $VERSION" \
+            --notes "Signed APK for Android 8.0 and later. See the Android README for setup and supported formats."

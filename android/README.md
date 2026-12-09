@@ -2,6 +2,8 @@
 
 Android 客户端连接已有的 Novels.db 实例，提供在线搜索、账号书架、原件下载和离线阅读。适用于 Android 8.0（API 26）及以上。在线功能需要设备上的 Android System WebView 能正常加载实例页面。
 
+正式签名的 APK 和 SHA-256 校验文件由 GitHub Actions 构建并发布，可在 [GitHub Releases](https://github.com/uiharuayako/Novels.db/releases) 下载。此前安装调试版的设备需要先备份离线原件，再卸载调试版并安装正式版。
+
 ## 使用
 
 1. 打开「连接实例」，输入平时打开 Novels.db 所用的完整地址，例如 `https://example.org/library/`，并保存。地址可包含反向代理的部署路径。仅在可信局域网使用 HTTP。
@@ -41,6 +43,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 macOS 或 Linux 使用 `./gradlew assembleDebug`。调试 APK 使用本机调试签名。同一应用 ID 更换签名需要使用原签名重新构建，或先备份原件再卸载旧应用。
+
+## GitHub CI 与发布
+
+Android 目录及工作流的 PR 和主分支变更会触发 APK 构建与 Lint。在正式发布新版本时，提高 `app/build.gradle` 的 `versionCode`，更新 `versionName`，合入主分支后在 GitHub Actions 中手动运行 **Android APK**。工作流使用 `android-v<versionName>` 标签发布签名 APK 和 `SHA256SUMS`，已有版本的文件不覆盖。
+
+发布使用仓库 Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` 和 `ANDROID_RELEASE_KEYSTORE_PASSWORD`。签名密钥的别名为 `novels-android`。后续版本继续使用同一签名密钥。
 
 ## 许可
 
