@@ -1890,6 +1890,82 @@ def file_browser_open():
     }), 303)
 
 
+LEADERBOARD_KINDS = {'files': '文件', 'folders': '文件夹'}
+LEADERBOARD_PERIODS = {'all': ('总榜', None), 'day': ('一日榜', 1), 'week': ('七日榜', 7)}
+LEADERBOARD_LIMIT = 100
+
+
+def leaderboard_url(kind, period):
+    return account_web.app_url('/leaderboard') + '?' + urlencode({'kind': kind, 'period': period})
+
+
+@bottle.route('/leaderboard')
+@bottle.view('leaderboard')
+def leaderboard():
+    kind = bottle.request.query.get('kind', 'files')
+    period = bottle.request.query.get('period', 'all')
+    if kind not in LEADERBOARD_KINDS or period not in LEADERBOARD_PERIODS:
+        bottle.abort(400, '无效的排行榜筛选条件')
+
+    config = get_config()
+    roots = tuple(dict.fromkeys(os.path.realpath(root) for root in config['dirs']))
+    return_to = leaderboard_url(kind, period)
+    folders, folder_access, rows = {}, {}, []
+
+    def current_path(path):
+        try:
+            return file_browser_path(path, config, roots) == path
+        except bottle.HTTPError:
+            return False
+
+    def location(path):
+        root = max((root for root in roots if os.path.commonpath([path, root]) == root),
+                   key=len, default=None)
+        if root is None:
+            return ''
+        base = os.path.basename(root) or root
+        relative = os.path.relpath(path, root)
+        return base if relative == '.' else os.path.join(base, relative)
+
+    for document in account_store.reading_open_counts(appdata.scope(config), LEADERBOARD_PERIODS[period][1]):
+        path = document['source_path']
+        if (document['format'] not in READER_SUPPORTED_FORMATS or not current_path(path)
+                or not os.path.isfile(path) or not os.access(path, os.R_OK)):
+            continue
+        reads = document['reads']
+        folder = os.path.dirname(path)
+        if kind == 'files':
+            url = account_web.app_url('/reader') + '?' + urlencode({
+                'document_id': document['id'], 'return_to': return_to,
+            })
+            rows.append(dict(name=os.path.basename(path), location=location(folder),
+                             reads=reads, url=url, path=path))
+            continue
+        while True:
+            if folder not in folder_access:
+                folder_access[folder] = (current_path(folder), os.access(folder, os.R_OK | os.X_OK))
+            in_scope, browsable = folder_access[folder]
+            if not in_scope:
+                break
+            if browsable:
+                folders[folder] = folders.get(folder, 0) + reads
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                break
+            folder = parent
+
+    if kind == 'folders':
+        rows = [dict(name=os.path.basename(path) or location(path), location=location(path),
+                     reads=reads, url=file_browser_url(path), path=path)
+                for path, reads in folders.items()]
+    rows.sort(key=lambda row: (-row['reads'], row['name'].casefold(), row['path']))
+    return dict(rows=rows[:LEADERBOARD_LIMIT],
+                kinds=[(label, leaderboard_url(key, period), key == kind)
+                       for key, label in LEADERBOARD_KINDS.items()],
+                periods=[(label, leaderboard_url(kind, key), key == period)
+                         for key, (label, _) in LEADERBOARD_PERIODS.items()])
+
+
 def lookup_url(**parameters):
     path = account_web.app_url('/character-lookup')
     query = urlencode({key: value for key, value in parameters.items() if value})
@@ -2179,6 +2255,7 @@ def reader():
         },
     }
     results_labels = {account_web.app_url('/files'): '返回文件浏览',
+                      account_web.app_url('/leaderboard'): '返回排行榜',
                       account_web.app_url('/character-lookup'): '返回词库速查'}
     return {
         "mode": mode,

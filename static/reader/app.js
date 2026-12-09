@@ -1,4 +1,4 @@
-import { ReaderAccountSync, sectionReadingProgress } from './account-sync.js?v=reader-continuity-1';
+import { ReaderAccountSync, sectionReadingProgress } from './account-sync.js?v=leaderboard-1';
 import { ReaderSettings } from './settings.js';
 import { captureTextAnchor, restoreTextAnchor } from './anchors.js';
 import { ReaderNavigation, scrollToTextMatch } from './navigation.js?v=reader-tabs-1';
@@ -288,7 +288,7 @@ adoptSavedButton.addEventListener('click', async () => {
   const position = await accountSync.resolve(false);
   if (!current || current !== state.current || accountSync.stopped) return;
   if (position) state.pendingRestorePosition = { path: current.path, position };
-  await openIndex(state.currentIndex);
+  await openIndex(state.currentIndex, { reflow: true });
 });
 continueHereButton.addEventListener('click', async () => {
   persistCurrentPosition();
@@ -2707,7 +2707,7 @@ const scheduleViewportModeSync = () => {
     if (position && state.current && state.current.path) {
       state.pendingRestorePosition = { path: state.current.path, position };
     }
-    void openIndex(state.currentIndex);
+    void openIndex(state.currentIndex, { reflow: true });
   }, 140);
 };
 
@@ -2784,7 +2784,7 @@ const finishDocumentOpen = async (item, openToken) => {
   void handleInitialSearch();
 };
 
-const openIndex = async (index) => {
+const openIndex = async (index, { reflow = false } = {}) => {
   state.navigationToken += 1;
   if (!state.items.length || accountSync.stopped) return;
   const previousItem = state.current;
@@ -2812,7 +2812,7 @@ const openIndex = async (index) => {
   updateNavigationControls();
   setLoading(`正在打开 ${item.name || item.title || ''}`);
   try {
-    await accountSync.prepare(item);
+    await accountSync.prepare(item, { reflow });
     if (openToken !== state.openToken || accountSync.stopped) return;
     state.openRestorePosition = state.pendingRestorePosition && state.pendingRestorePosition.path === item.path
       ? state.pendingRestorePosition.position : loadPosition(item);

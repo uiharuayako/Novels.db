@@ -421,9 +421,21 @@ class ApplicationData:
             return json_response({'error': '阅读进度已清理或设置已变化，请重新打开', 'code': 'stale_epoch'}, 409)
         result = self.store.open_reading(
             auth.current_user()['id'], doc['id'], context['reading_epoch'],
-            context['progress_epoch'], folder_key=context.get('folder_key'))
+            context['progress_epoch'], folder_key=context.get('folder_key'),
+            read_id=data.get('read_id'))
         result['progress'] = self.progress_response(doc['id'])
         return json_response(result)
+
+    def record_native_open(self):
+        data = request_json()
+        document_id = data.get('document_id')
+        if not isinstance(document_id, str) or not re.fullmatch(r'[a-f0-9]{32}', document_id):
+            raise ValidationError('无效书目标识')
+        document = self.document(document_id)
+        if document['format'] not in self.webui.READER_SUPPORTED_FORMATS:
+            raise NotFound('文档不可用')
+        self.store.record_reading_open(document['id'], data.get('read_id'))
+        return json_response({'ok': True})
 
     def save_progress(self, document_id):
         data = request_json()
@@ -523,6 +535,7 @@ class ApplicationData:
         self.app.route('/api/recommendations/remove', method='POST',
                        callback=endpoint(lambda: self.change_recommendation(False, api=True)))
         self.app.route('/api/reader/open', method='POST', callback=endpoint(self.open_reading))
+        self.app.route('/api/leaderboard/open', method='POST', callback=endpoint(self.record_native_open))
         self.app.route('/api/reader/progress/<document_id>', method='GET',
                        callback=endpoint(lambda document_id: json_response(self.progress_response(document_id))))
         self.app.route('/api/reader/progress/<document_id>', method='POST', callback=endpoint(self.save_progress))

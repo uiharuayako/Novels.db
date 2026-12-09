@@ -5,11 +5,12 @@ import type { JSX, ViewStyle } from "nsh";
 import mark from "./assets/novels.svg";
 import discoverIcon from "./assets/discover.svg";
 import filesIcon from "./assets/files.svg";
+import leaderboardIcon from "./assets/leaderboard.svg";
 import shelfIcon from "./assets/shelf.svg";
 import historyIcon from "./assets/history.svg";
 import moreIcon from "./assets/more.svg";
 
-type Tab = "discover" | "files" | "shelf" | "history" | "more";
+type Tab = "discover" | "files" | "leaderboard" | "shelf" | "history" | "more";
 type Book = { id: string; name: string; opened: number; reads: number };
 type SearchHit = { key: string; title: string; format: string; snippet: string; document: string; preview: string };
 type Crumb = { name: string; path: string };
@@ -61,6 +62,7 @@ const ink: typeof color = {
 const tabs = [
   { name: "discover", title: "发现", icon: discoverIcon },
   { name: "files", title: "文件", icon: filesIcon },
+  { name: "leaderboard", title: "排行榜", icon: leaderboardIcon },
   { name: "shelf", title: "书架", icon: shelfIcon },
   { name: "history", title: "历史", icon: historyIcon },
   { name: "more", title: "更多", icon: moreIcon },
@@ -493,6 +495,12 @@ function App() {
         <FileList theme={theme()} state={state()} connect={() => navigate("settings")} signIn={() => web("signIn")}
           visit={(path) => call("novels.directory", path)} more={() => call("novels.moreFiles")}
           open={(path) => call("novels.openFile", path)} />
+      </If>
+      <If when={state().screen === "leaderboard"}>
+        <Page>
+          <Heading theme={theme()}>排行榜</Heading>
+          <Action label="连接实例" primary theme={theme()} onPress={() => navigate("settings")} />
+        </Page>
       </If>
       <If when={state().screen === "shelf" || state().screen === "history"}>
         <BookList theme={theme()} books={(state().screen === "shelf" ? state().books : state().history) ?? []}

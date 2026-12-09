@@ -109,7 +109,7 @@ def test_roots_nested_names_and_direct_reader_open(site, browse_folder, monkeypa
     (child / 'empty').mkdir()
     client = client_for(site, prefix='/library')
     navigation = client.get('/files').html.select('.account-nav a')
-    assert [item.get_text() for item in navigation][:4] == ['发现文档', '文件浏览', '词库速查', '我的书架']
+    assert [item.get_text() for item in navigation][:5] == ['发现文档', '文件浏览', '排行榜', '词库速查', '我的书架']
     assert navigation[1]['aria-current'] == 'page'
     assert {item['path'] for item in listing(client)['items']} == {str(site.books), str(extra)}
     parent = listing(client, browse_folder)

@@ -1,6 +1,6 @@
 # Novels.db Android
 
-Android 客户端连接 Novels.db 实例，通过「发现、文件、书架、历史、更多」浏览、下载和阅读。适用于 Android 8.0（API 26）及以上，支持 arm64-v8a、armeabi-v7a 和 x86_64 设备。实例登录和高级在线功能使用 Android System WebView。
+Android 客户端连接 Novels.db 实例，通过「发现、文件、排行榜、书架、历史、更多」浏览、下载和阅读。适用于 Android 8.0（API 26）及以上，支持 arm64-v8a、armeabi-v7a 和 x86_64 设备。实例登录和高级在线功能使用 Android System WebView。
 
 正式签名的 APK 和 SHA-256 校验文件由 GitHub Actions 构建并发布，可在 [GitHub Releases](https://github.com/uiharuayako/Novels.db/releases) 下载。此前安装调试版的设备需要先备份离线原件，再卸载调试版并安装正式版。
 
@@ -12,7 +12,7 @@ Android 客户端连接 Novels.db 实例，通过「发现、文件、书架、�
 4. 「书架」和「历史」可重开本机原件。每份文本分别记住阅读位置。通过「管理」可使用其他应用打开、保存原件到设备、删除下载，或在线阅读允许打开的书目。
 5. 「更多」提供词库、阅读分析、设置和在线功能。阅读分析展示此设备累计成功打开次数、最近阅读的现存书目与下载总量。删除原件会移除该书的本机历史行，累计打开次数仍保留。
 
-「发现」搜索框下方的「网页发现」可直接打开实例首页，使用实时推荐和完整筛选。原生搜索需要服务端 0.2.0 或更新版本（含 `/api/search`）。配套服务端也会在正文渲染后确认在线读次。旧实例仍可通过「网页发现」使用原有页面。本机书架、历史和阅读分析保存在设备上，实例账号的书架、历史及在线同步继续由实例提供。
+「发现」搜索框下方的「网页发现」可直接打开实例首页，使用实时推荐和完整筛选。原生搜索需要服务端 0.2.0 或更新版本（含 `/api/search`）。连接服务端 0.3.0 或更新版本后，可查看同一文库的文件与文件夹榜单。一日榜和七日榜分别统计最近 24 小时和 168 小时，总榜从功能启用时起累计。登录时打开当前实例的原件，服务端会在阅读成功后记录一次。旧实例仍可通过「网页发现」使用原有页面。本机书架、历史和阅读分析保存在设备上，实例账号的书架、历史及在线同步继续由实例提供。
 
 ## 功能与格式
 
@@ -52,7 +52,7 @@ macOS 或 Linux 使用 `./gradlew assembleDebug`。调试 APK 使用本机调试
 
 ## 共享界面
 
-[App.tsx](../native-shell/App.tsx) 是共享 Native Shell 入口，提供五栏导航、发现、文件、书架、历史、更多、阅读分析、设置与阅读控制。Android
+[App.tsx](../native-shell/App.tsx) 是共享 Native Shell 入口，提供发现、文件、排行榜、书架、历史、更多六个标签，以及阅读分析、设置与阅读控制。Android
 在 `novels.document` 原生组件内挂载保留会话的 WebView 或分页阅读页。在线页面由配置的实例直接提供。
 下载、文件选择和导出、外部打开、存储、WebView 会话以及分页测量由 Android 宿主管理。
 
@@ -62,7 +62,7 @@ macOS 或 Linux 使用 `./gradlew assembleDebug`。调试 APK 使用本机调试
 
 ## GitHub CI 与发布
 
-Android 目录、共享界面和工作流的 PR 及主分支变更会触发 APK 构建与 Lint。在正式发布新版本时，提高 `app/build.gradle` 的 `versionCode`，更新 `versionName`，合入主分支后在 GitHub Actions 中手动运行 **Android APK**。工作流使用 `android-v<versionName>` 标签发布签名 APK 和 `SHA256SUMS`，已有版本的文件不覆盖。
+Android 目录、共享界面和工作流的 PR 及主分支变更会触发 APK 构建与 Lint。在正式发布新版本时，将 `app/build.gradle` 的 `versionCode` 加一，默认提升 `versionName` 的小版本号并将修订号归零，合入主分支后在 GitHub Actions 中手动运行 **Android APK**。工作流使用 `android-v<versionName>` 标签发布签名 APK 和 `SHA256SUMS`，已有版本的文件不覆盖。
 
 发布使用仓库 Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` 和 `ANDROID_RELEASE_KEYSTORE_PASSWORD`。签名密钥的别名为 `novels-android`。后续版本继续使用同一签名密钥。
 

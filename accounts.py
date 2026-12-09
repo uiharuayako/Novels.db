@@ -189,6 +189,12 @@ LOGIN_HISTORY_SCHEMA = (
 )
 
 
+READING_OPEN_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS reading_opens(id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES document_refs(id), opened_at REAL NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS reading_opens_document ON reading_opens(document_id,opened_at)",
+)
+
+
 class Store:
     def __init__(self, path=None):
         raw = path or os.environ.get("RECOLL_WEBUI_DB_PATH") or "~/.local/share/recoll-webui/app.sqlite3"
@@ -198,6 +204,7 @@ class Store:
         self._shares_initialized = False
         self._recommendations_initialized = False
         self._login_history_initialized = False
+        self._reading_opens_initialized = False
 
     @contextlib.contextmanager
     def _connection(self, write=False):
@@ -259,7 +266,7 @@ class Store:
                     connection.execute("PRAGMA journal_mode=" + ("WAL" if _safe_wal_version() else "DELETE"))
                     connection.executescript("BEGIN IMMEDIATE;" + SCHEMA + "INSERT INTO schema_migrations VALUES (1, strftime('%s','now'));COMMIT;")
                     with connection:
-                        for statement in SHARE_SCHEMA + RECOMMENDATION_SCHEMA:
+                        for statement in SHARE_SCHEMA + RECOMMENDATION_SCHEMA + READING_OPEN_SCHEMA:
                             connection.execute(statement)
                 finally:
                     connection.close()
@@ -960,11 +967,44 @@ class Store:
             condition = "(" + condition + ") AND NOT " + _shelf_protects_folder(table)
         connection.execute("DELETE FROM " + table + " WHERE user_id=? AND " + condition + " AND rowid NOT IN (SELECT rowid FROM " + table + " WHERE user_id=? AND " + condition + " ORDER BY " + time_key + " DESC,rowid DESC LIMIT ?)", (user_id, user_id, count))
 
-    def open_reading(self, user_id, document_id, reading_epoch, progress_epoch, folder_key=None):
+    def _ensure_reading_opens(self):
+        if self._reading_opens_initialized:
+            return
+        with self._connection(write=True) as connection:
+            for statement in READING_OPEN_SCHEMA:
+                connection.execute(statement)
+        self._reading_opens_initialized = True
+
+    @staticmethod
+    def _record_reading_open(connection, document_id, read_id, now):
+        if not isinstance(read_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", read_id):
+            raise ValidationError("无效读次回执")
+        connection.execute(
+            "INSERT INTO reading_opens VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
+            (read_id, document_id, now))
+
+    def record_reading_open(self, document_id, read_id):
+        self._ensure_reading_opens()
+        with self._connection(write=True) as connection:
+            self._record_reading_open(connection, document_id, read_id, time.time())
+
+    def reading_open_counts(self, library_key, days=None):
+        self._ensure_reading_opens()
+        opened_after = " AND o.opened_at>=?" if days is not None else ""
+        arguments = (library_key,) if days is None else (library_key, time.time() - days * DAY)
+        with self._connection() as connection:
+            return [dict(row) for row in connection.execute(
+                "SELECT d.id,d.source_path,d.format,COUNT(*) AS reads FROM document_refs d "
+                "JOIN reading_opens o ON o.document_id=d.id WHERE d.library_key=?" +
+                opened_after + " GROUP BY d.id", arguments)]
+
+    def open_reading(self, user_id, document_id, reading_epoch, progress_epoch, folder_key=None, read_id=None):
         _integer(reading_epoch)
         _integer(progress_epoch)
         if folder_key is not None and (not isinstance(folder_key, str) or not folder_key or len(folder_key) > 4096):
             raise ValidationError("Invalid folder identity")
+        if read_id is not None:
+            self._ensure_reading_opens()
         now = time.time()
         with self._connection(write=True) as connection:
             self._require_user(connection, user_id)
@@ -972,6 +1012,8 @@ class Store:
             document = connection.execute("SELECT * FROM document_refs WHERE id=?", (document_id,)).fetchone()
             if not document:
                 raise NotFound("Document not found")
+            if read_id is not None:
+                self._record_reading_open(connection, document_id, read_id, now)
             reading_valid = settings["reading_history_enabled"] and reading_epoch == settings["reading_epoch"]
             progress_valid = settings["progress_sync_enabled"] and progress_epoch == settings["progress_epoch"]
             if reading_valid:
@@ -1160,6 +1202,7 @@ class Store:
         self._ensure_shares()
         self._ensure_recommendations()
         self._ensure_login_history()
+        self._ensure_reading_opens()
         now, removed = time.time(), {}
         # Bounded batches keep each transaction short; the scheduler is the single caller.
         tasks = [("sessions", "revoked_at IS NOT NULL OR idle_expires_at<=? OR absolute_expires_at<=?", (now, now)), ("search_history", "(status='success' AND completed_at<=?) OR (status!='success' AND created_at<=?)", (now - 90 * DAY, now - DAY)), ("reading_history", "last_opened_at<=?", (now - 180 * DAY,)), ("reading_progress", "updated_at<=? AND NOT " + _shelf_protects_progress("reading_progress"), (now - 365 * DAY,)), ("folder_resume", "updated_at<=? AND NOT " + _shelf_protects_folder("folder_resume"), (now - 365 * DAY,)), ("login_throttle", "expires_at<=?", (now,))]
@@ -1174,7 +1217,7 @@ class Store:
                     if count < 250:
                         break
             with self._connection(write=True) as connection:
-                removed["document_refs"] = connection.execute("DELETE FROM document_refs WHERE id IN (SELECT d.id FROM document_refs d WHERE last_verified_at<? AND NOT EXISTS(SELECT 1 FROM reading_history r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_progress p WHERE p.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM folder_resume f WHERE f.last_document_id=d.id) AND NOT EXISTS(SELECT 1 FROM bookshelf b WHERE b.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM search_recommendations r WHERE r.document_id=d.id) AND NOT " + _share_protects_document("d") + " LIMIT 250)", (now - DAY,)).rowcount
+                removed["document_refs"] = connection.execute("DELETE FROM document_refs WHERE id IN (SELECT d.id FROM document_refs d WHERE last_verified_at<? AND NOT EXISTS(SELECT 1 FROM reading_history r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_progress p WHERE p.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM folder_resume f WHERE f.last_document_id=d.id) AND NOT EXISTS(SELECT 1 FROM bookshelf b WHERE b.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM search_recommendations r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_opens o WHERE o.document_id=d.id) AND NOT " + _share_protects_document("d") + " LIMIT 250)", (now - DAY,)).rowcount
         return removed
 
     def backup(self, path):
@@ -1233,6 +1276,7 @@ class Store:
                 self._shares_initialized = False
                 self._recommendations_initialized = False
                 self._login_history_initialized = False
+                self._reading_opens_initialized = False
             except sqlite3.DatabaseError as exc:
                 raise ValidationError("Backup is not a valid application database") from exc
             finally:
