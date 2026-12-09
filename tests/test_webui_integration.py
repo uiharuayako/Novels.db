@@ -183,6 +183,34 @@ def progress_body(client, book, revision=0, sequence=1, writer='reader-one', val
             'content_version': book['contentVersion'], 'progress': value}
 
 
+def test_native_search_auth_paging_and_stable_document_identity(site):
+    (site.config / 'recoll.conf').write_text(
+        site.base_config + 'webui_nojsoncsv = 1\nwebui_maxperpage = 1\n', encoding='utf-8')
+    TestApp(site.app).get('/api/search', {'query': 'sharedgalaxy'}, status=401)
+    client = client_for(site, prefix='/library')
+    client.post_json('/api/search', {'query': 'sharedgalaxy'}, status=403)
+    first = post_json(client, '/api/search', {'query': 'sharedgalaxy'}).json
+    assert first['page'] == 1 and first['next_page'] == 2 and first['search_id']
+    assert len(first['items']) == 1 and len(history_rows(site)) == 1
+    second = client.get('/api/search', {
+        'query': 'sharedgalaxy', 'page': 2, 'search_id': first['search_id'],
+    }).json
+    assert second['page'] == 2 and len(second['items']) == 1
+    assert first['items'][0]['document_id'] != second['items'][0]['document_id']
+    assert len(history_rows(site)) == 1
+
+    searched = client.get('/api/search', {'query': 'alphatoken'}).json['items'][0]
+    assert set(searched) == {'title', 'format', 'snippet', 'document_id'}
+    assert searched['format'] == 'txt' and 'alphatoken' in searched['snippet']
+    opened = client.get('/files/open', {'path': str(site.books / 'alpha.txt')}, status=303)
+    assert parse_qs(urlsplit(opened.location).query)['document_id'] == [searched['document_id']]
+    assert client.get('/api/reader/book', {'document_id': searched['document_id']}).json['book']['name'] == 'alpha.txt'
+    client.get('/json', {'query': 'alphatoken'}, status=403)
+    empty = client.get('/api/search', {'query': 'tokennotinlibrary'}).json
+    assert not empty['items'] and empty['next_page'] is None
+
+
+
 def test_search_event_completes_once_and_reads_never_add_events(site):
     client = client_for(site)
     target = search_for(client)

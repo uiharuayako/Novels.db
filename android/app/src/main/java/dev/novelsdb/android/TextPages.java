@@ -104,8 +104,10 @@ final class TextPages {
         if (direction > 0 && end(view) < text.length()) page++;
     }
 
-    boolean canTurnBack() { return page > 0; }
-    boolean canTurnForward(TextView view) { return end(view) < text.length(); }
+    int progress(TextView view) {
+        return text.isEmpty() ? 100 : Math.round(100f * end(view) / text.length());
+    }
+
     int pageNumber() { return page + 1; }
     int position() { return starts.get(page); }
 

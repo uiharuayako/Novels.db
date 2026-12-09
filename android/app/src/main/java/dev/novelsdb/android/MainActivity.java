@@ -6,31 +6,30 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
 import android.text.Layout;
-import android.text.TextUtils;
-import android.view.Gravity;
+import android.util.Log;
+import android.view.GestureDetector;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
+import android.webkit.WebSettings;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.longbridge.nsh.NshComponent;
+import com.longbridge.nsh.NshView;
 
 import org.json.JSONException;
 
@@ -40,9 +39,16 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 public final class MainActivity extends Activity implements Browser.Host {
     private static final int UPLOAD = 1;
@@ -57,21 +63,48 @@ public final class MainActivity extends Activity implements Browser.Host {
     private String readerMode = "";
     private String controls;
     private boolean ink;
+    private boolean volumePageKeys;
+    private boolean readingLayout;
     private boolean downloading;
     private boolean switchingInstance;
-    private enum Screen { ONLINE, SHELF, TEXT }
-    private Screen screen = Screen.ONLINE;
+    private enum Screen { DISCOVER, FILES, SHELF, HISTORY, MORE, ANALYSIS, WEB, TEXT }
+    private Screen screen = Screen.DISCOVER;
+    private Screen readerReturn = Screen.SHELF;
+    private Screen webReturn = Screen.MORE;
 
-    private LinearLayout root;
-    private LinearLayout tabs;
+    private NshView shell;
+    private FrameLayout root;
     private FrameLayout frame;
-    private LinearLayout footer;
+    private boolean shellStarted;
+    private boolean settingsOpen;
+    private boolean loginRequired;
+    private boolean signingIn;
+    private record OnlineRead(Library.Book book, URI page) {}
+    private OnlineRead webRead;
+    private OnlineRead watchedWebRead;
+    private ReadingLog reading;
+    private List<Library.Book> shelfBooks = Collections.emptyList();
+    private boolean shelfError;
+
+    private String searchQuery = "";
+    private String searchId = "";
+    private int nextSearchPage;
+    private int searchVersion;
+    private boolean searchLoading;
+    private boolean searchSubmitted;
+    private String searchError = "";
+    private List<Map<String, Object>> searchItems = new ArrayList<>();
+
+    private String directoryPath = "";
+    private int directoryVersion;
+    private boolean directoryLoading;
+    private String directoryError = "";
+    private Catalog.Directory directory;
+    private String opening = "";
+
     private Library.Book openBook;
     private TextPages pages;
     private TextView textPage;
-    private TextView pageNumber;
-    private Button pageBack;
-    private Button pageNext;
     private int resumeOffset;
     private int screenVersion;
     private ValueCallback<Uri[]> upload;
@@ -80,6 +113,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("reader", MODE_PRIVATE);
+        reading = new ReadingLog(prefs);
         library = new Library(this);
         if (!libraryInitialized) {
             try {
@@ -97,18 +131,22 @@ public final class MainActivity extends Activity implements Browser.Host {
             throw new IllegalStateException("Cannot load packaged reader controls", error);
         }
         ink = prefs.getBoolean("ink", false);
+        volumePageKeys = prefs.getBoolean("volumePageKeys", false);
         String address = prefs.getString("instance", "");
         if (!address.isEmpty()) instance = Instance.parse(address);
         if (saved != null) exportId = saved.getString("exportId");
 
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        tabs = row();
+        root = new FrameLayout(this);
+        root.setFocusableInTouchMode(true);
         frame = new FrameLayout(this);
-        footer = row();
-        root.addView(tabs);
-        root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(footer);
+        shell = new NshView(this);
+        shell.setErrorListener(error -> {
+            Log.e("NovelsShell", error);
+            message("无法打开应用界面。");
+        });
+        shell.registerComponent("novels.document", context -> new DocumentSurface());
+        registerShellActions();
+        root.addView(shell, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -125,128 +163,297 @@ public final class MainActivity extends Activity implements Browser.Host {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
-        if (prefs.getBoolean("offline", false)) showShelf();
-        else showOnline();
+        String initial = prefs.getString("tab", prefs.getBoolean("offline", false) ? "shelf" : "discover");
+        navigate(initial);
+        if (screen == Screen.DISCOVER && instance != null) checkSession();
+        shell.setParams(shellState());
+        shellStarted = shell.loadAssetBundle("nsh");
     }
 
     private int dp(float size) {
         return Math.round(size * getResources().getDisplayMetrics().density);
     }
 
-    private int paper() { return ink ? Color.WHITE : 0xFFFAFCFE; }
-    private int chrome() { return ink ? Color.WHITE : 0xFFEAF3FA; }
-    private int accent() { return ink ? Color.BLACK : 0xFF285B87; }
-    private int primaryText() { return ink ? Color.BLACK : 0xFF172C3B; }
+    private int paper() { return ink ? Color.WHITE : 0xFFF6F5F0; }
+    private int chrome() { return ink ? Color.WHITE : 0xFFFFFEFA; }
+    private int primaryText() { return ink ? Color.BLACK : 0xFF263B31; }
 
     AlertDialog.Builder dialog() {
         return ink ? new AlertDialog.Builder(this, R.style.InkDialog) : new AlertDialog.Builder(this);
-
     }
 
-    private TextView label(String text, int size) {
-        TextView view = new TextView(this);
-        view.setTextColor(primaryText());
-        view.setTextSize(size);
-        view.setText(text);
-        return view;
-    }
+    // The trusted bundle mounts this slot for the session WebView or the measured text page.
+    // Reparent the frame instead of rebuilding either document when the shell changes routes.
+    private final class DocumentSurface implements NshComponent {
+        private final FrameLayout container = new FrameLayout(MainActivity.this);
 
-    private Button button(String title, Runnable click) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(title);
-        button.setTextColor(new ColorStateList(new int[][] {
-            new int[] {-android.R.attr.state_enabled}, new int[0]
-        }, new int[] {0xFF777777, primaryText()}));
-        button.setTextSize(14);
-        button.setPadding(dp(8), 0, dp(8), 0);
-        button.setMinHeight(dp(48));
-        button.setMinimumHeight(dp(48));
-        button.setBackgroundTintList(ColorStateList.valueOf(ink ? Color.WHITE : 0xFFD9E9F5));
-        if (ink) {
-            GradientDrawable outline = new GradientDrawable();
-            outline.setColor(Color.WHITE);
-            outline.setCornerRadius(dp(3));
-            outline.setStroke(dp(1), Color.BLACK);
-            button.setBackground(outline);
-            button.setBackgroundTintList(null);
-            button.setStateListAnimator(null);
-            button.setElevation(0);
+        DocumentSurface() {
+            if (frame.getParent() instanceof ViewGroup parent) parent.removeView(frame);
+            container.addView(frame, new FrameLayout.LayoutParams(-1, -1));
+            if (textPage != null) textPage.requestFocus();
         }
-        button.setOnClickListener(view -> click.run());
-        return button;
+
+        @Override public View view() { return container; }
+        @Override public void setProp(String name, Object value) {}
+        @Override public void destroy() { container.removeView(frame); }
     }
 
-    private LinearLayout row() {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(8), 0, dp(8), 0);
-        return row;
+    private void registerShellActions() {
+        shell.handle("novels.navigate", (data, reply) -> {
+            if (data instanceof String target) navigate(target);
+            reply.resolve(null);
+        });
+        shell.handle("novels.saveSettings", (data, reply) -> {
+            if (!(data instanceof Map<?, ?> fields) || !(fields.get("address") instanceof String entered)
+                    || !(fields.get("ink") instanceof Boolean enabled)
+                    || !(fields.get("volumePageKeys") instanceof Boolean useVolume)) {
+                reply.reject("无法读取设置。");
+                return;
+            }
+            try {
+                saveSettings(entered, enabled, useVolume);
+                reply.resolve(null);
+            } catch (IllegalArgumentException error) {
+                reply.reject(error.getMessage());
+            }
+        });
+        shell.handle("novels.web", (data, reply) -> {
+            if (data instanceof String destination) openWebTool(destination);
+            reply.resolve(null);
+        });
+        shell.handle("novels.search", (data, reply) -> {
+            if (data instanceof String query) search(query, 1);
+            reply.resolve(null);
+        });
+        shell.handle("novels.moreSearch", (data, reply) -> {
+            if (nextSearchPage > 0) search(searchQuery, nextSearchPage);
+            reply.resolve(null);
+        });
+        shell.handle("novels.directory", (data, reply) -> {
+            if (data instanceof String target) loadDirectory(target, "");
+            reply.resolve(null);
+        });
+        shell.handle("novels.moreFiles", (data, reply) -> {
+            if (directory != null && !directory.cursor().isEmpty()) {
+                loadDirectory(directory.path(), directory.cursor());
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.openDiscovery", (data, reply) -> {
+            if (screen == Screen.DISCOVER && data instanceof String entry && instance != null) {
+                if (Catalog.isDocument(entry)) {
+                    URI page = Catalog.readerPage(instance, entry);
+                    downloadAndOpen(() -> page);
+                } else {
+                    try {
+                        URI preview = instance.base.resolve(entry);
+                        if (instance.route(preview).equals("/reader")) showWeb(preview, Screen.DISCOVER);
+                    } catch (IllegalArgumentException error) {
+                        reply.reject("实例返回的预览地址无效。");
+                        return;
+                    }
+                }
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.openFile", (data, reply) -> {
+            if (screen == Screen.FILES && data instanceof String path && instance != null) {
+                Catalog client = catalog();
+                downloadAndOpen(() -> client.openFile(path));
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.openBook", (data, reply) -> {
+            withBook(data, this::openSaved);
+            reply.resolve(null);
+        });
+        shell.handle("novels.manageBook", (data, reply) -> {
+            withBook(data, this::bookActions);
+            reply.resolve(null);
+        });
     }
 
-    private LinearLayout column() {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        return column;
+    private void navigate(String target) {
+        switch (target) {
+            case "discover" -> showNative(Screen.DISCOVER);
+            case "files" -> showNative(Screen.FILES);
+            case "shelf" -> showNative(Screen.SHELF);
+            case "history" -> showNative(Screen.HISTORY);
+            case "more" -> showNative(Screen.MORE);
+            case "analysis" -> showNative(Screen.ANALYSIS);
+            case "settings" -> openSettings();
+            case "cancelSettings" -> closeSettings();
+            default -> { }
+        }
     }
 
-    private void place(LinearLayout row, View view, float weight) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, weight);
-        params.setMargins(dp(2), 0, dp(2), 0);
-        row.addView(view, params);
+    private void showNative(Screen next) {
+        if (next == Screen.SHELF || next == Screen.HISTORY || next == Screen.ANALYSIS) loadShelf();
+        show(next, null);
+        if (next == Screen.FILES && directory == null && !directoryLoading && directoryError.isEmpty()) {
+            loadDirectory(directoryPath, "");
+        }
     }
 
-    private void drawChrome() {
+    private void openWebTool(String destination) {
+        if (instance == null) {
+            openSettings();
+            return;
+        }
+        switch (destination) {
+            case "signIn" -> {
+                showWeb(instance.base.resolve("login"), activeTab());
+                signingIn = true;
+            }
+            case "online" -> showWeb(null, activeTab());
+            case "home" -> showWeb(instance.base, activeTab());
+            case "words" -> showWeb(instance.base.resolve("character-lookup"), Screen.MORE);
+            case "account" -> showWeb(instance.base.resolve("account"), Screen.MORE);
+            default -> { }
+        }
+    }
+
+    private void withBook(Object id, Consumer<Library.Book> action) {
+        if (settingsOpen || !(id instanceof String key)) return;
+        if (screen != Screen.SHELF && screen != Screen.HISTORY && screen != Screen.ANALYSIS) return;
+        try {
+            action.accept(library.get(key));
+        } catch (IOException error) {
+            message("无法读取此书目。");
+            loadShelf();
+            publish();
+        }
+    }
+
+    private Screen activeTab() {
+        if (settingsOpen || screen == Screen.ANALYSIS) return Screen.MORE;
+        if (screen == Screen.WEB) return webReturn;
+        if (screen == Screen.TEXT) return readerReturn;
+        return screen;
+    }
+
+    private List<Map<String, Object>> bookRows(List<Library.Book> books) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Library.Book book : books) {
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", book.id);
+            row.put("name", book.name);
+            row.put("opened", reading.lastOpened(book));
+            row.put("reads", reading.count(book));
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private Map<String, Object> shellState() {
+        Map<String, Object> state = new HashMap<>();
+        state.put("screen", settingsOpen ? "settings" : screen.name().toLowerCase(Locale.ROOT));
+        state.put("tab", activeTab().name().toLowerCase(Locale.ROOT));
+        state.put("address", instance == null ? "" : instance.base.toString());
+        state.put("ink", ink);
+        state.put("volumePageKeys", volumePageKeys);
+        state.put("switching", switchingInstance);
+        state.put("loginRequired", loginRequired);
+        state.put("opening", opening);
+        state.put("readingOnline", screen == Screen.WEB && browser != null && !readerMode.isEmpty());
+        switch (screen) {
+            case DISCOVER -> {
+                state.put("searchQuery", searchQuery);
+                state.put("searchItems", searchItems);
+                state.put("searchLoading", searchLoading);
+                state.put("searchSubmitted", searchSubmitted);
+                state.put("searchError", searchError);
+                state.put("searchMore", nextSearchPage > 0);
+            }
+            case FILES -> {
+                state.put("directoryLoading", directoryLoading);
+                state.put("directoryError", directoryError);
+                state.put("directoryPath", directoryPath);
+                if (directory != null) {
+                    state.put("directoryTitle", directory.title());
+                    state.put("directoryCrumbs", directory.breadcrumbs());
+                    state.put("directoryItems", directory.items());
+                    state.put("directoryMore", !directory.cursor().isEmpty());
+                }
+            }
+            case SHELF -> {
+                state.put("books", bookRows(shelfBooks));
+                state.put("shelfError", shelfError);
+            }
+            case HISTORY, ANALYSIS -> {
+                List<Library.Book> history = reading.recent(shelfBooks);
+                state.put("history", bookRows(history));
+                state.put("readingTotal", reading.total());
+                state.put("downloadTotal", shelfBooks.size());
+                state.put("shelfError", shelfError);
+            }
+            case TEXT -> {
+                state.put("page", pages == null ? 0 : pages.pageNumber());
+                state.put("percent", pages == null ? 0 : pages.progress(textPage));
+            }
+            default -> { }
+        }
+        return state;
+    }
+
+    private boolean isReading() {
+        return !settingsOpen && (screen == Screen.TEXT || (screen == Screen.WEB && browser != null && !readerMode.isEmpty()));
+    }
+
+    private void updateReadingSystemBars() {
+        boolean readingNow = isReading();
+        if (readingNow == readingLayout) return;
+        readingLayout = readingNow;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (readingNow) controller.hide(WindowInsets.Type.navigationBars());
+                else controller.show(WindowInsets.Type.navigationBars());
+            }
+        } else {
+            int appearance = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (readingNow) appearance |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            getWindow().getDecorView().setSystemUiVisibility(appearance);
+        }
+    }
+
+    private void publish() {
+        updateReadingSystemBars();
         root.setBackgroundColor(paper());
         getWindow().setStatusBarColor(chrome());
         getWindow().setNavigationBarColor(chrome());
-        tabs.setBackgroundColor(chrome());
-        footer.setBackgroundColor(chrome());
-        tabs.removeAllViews();
-        Button online = button("在线实例", this::showOnline);
-        Button shelf = button("离线书库", this::showShelf);
-        Button selected = screen == Screen.ONLINE ? online : shelf;
-        selected.setSelected(true);
-        selected.setTypeface(null, Typeface.BOLD);
-        if (ink) ((GradientDrawable) selected.getBackground()).setColor(0xFFE2E2E2);
-        else selected.setBackgroundTintList(ColorStateList.valueOf(0xFFBDDCF0));
-        place(tabs, online, 1);
-        place(tabs, shelf, 1);
-        place(tabs, button("设置", this::settings), 0.75f);
-        drawFooter();
+        if (shellStarted) shell.send("novels.state", shellState());
     }
 
-    private void drawFooter() {
-        footer.removeAllViews();
-        if (screen == Screen.ONLINE && !readerMode.isEmpty()) {
-            if (ink) {
-                place(footer, button("上一页", () -> browser.turn(-1)), 1);
-                place(footer, button("下一页", () -> browser.turn(1)), 1);
-            }
-            place(footer, button("下载原件", this::downloadReader), 1);
-        } else if (screen == Screen.TEXT) {
-            pageBack = button("上一页", () -> turnOffline(-1));
-            pageNext = button("下一页", () -> turnOffline(1));
-            pageNumber = label("", 14);
-            pageNumber.setGravity(Gravity.CENTER);
-            pageNumber.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            place(footer, pageBack, 1);
-            place(footer, pageNumber, 1);
-            place(footer, pageNext, 1);
-            updatePageControls();
+    private void hideKeyboard() {
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+        root.requestFocus();
+    }
+
+    private void updateBrowserVisibility() {
+        if (browser == null) return;
+        boolean visible = screen == Screen.WEB && !settingsOpen;
+        browser.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) browser.onResume();
+        else {
+            browser.clearFocus();
+            browser.onPause();
         }
-        footer.setVisibility(footer.getChildCount() == 0 ? View.GONE : View.VISIBLE);
     }
 
     private void show(Screen next, View content) {
-        if (screen == Screen.ONLINE && next != Screen.ONLINE && browser != null) {
-            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(browser.getWindowToken(), 0);
-            browser.clearFocus();
-            root.setFocusableInTouchMode(true);
-            root.requestFocus();
+        if (settingsOpen || (screen == Screen.WEB && next != Screen.WEB && browser != null)) {
+            hideKeyboard();
         }
+        settingsOpen = false;
         screenVersion++;
         screen = next;
+        if (next != Screen.WEB) {
+            signingIn = false;
+            webRead = null;
+            watchedWebRead = null;
+        }
         if (next != Screen.TEXT) {
             pages = null;
             textPage = null;
@@ -256,162 +463,363 @@ public final class MainActivity extends Activity implements Browser.Host {
             View child = frame.getChildAt(i);
             if (child != browser && child != content) frame.removeViewAt(i);
         }
-        if (browser != null) {
-            browser.setVisibility(next == Screen.ONLINE ? View.VISIBLE : View.GONE);
-            if (next == Screen.ONLINE) browser.onResume();
-            else browser.onPause();
+        updateBrowserVisibility();
+        if (content != null && content.getParent() == null) {
+            frame.addView(content, new FrameLayout.LayoutParams(-1, -1));
         }
-        if (content.getParent() == null) frame.addView(content, new FrameLayout.LayoutParams(-1, -1));
-        prefs.edit().putBoolean("offline", next != Screen.ONLINE).apply();
-        drawChrome();
+        if (next != Screen.WEB && next != Screen.TEXT && next != Screen.ANALYSIS) {
+            prefs.edit().putString("tab", next.name().toLowerCase(Locale.ROOT)).apply();
+        } else if (next == Screen.TEXT) {
+            prefs.edit().putString("tab", "shelf").apply();
+        }
+        publish();
     }
 
-    private void showOnline() {
-        if (switchingInstance) return;
-        if (instance == null) {
-            LinearLayout welcome = column();
-            welcome.setGravity(Gravity.CENTER);
-            welcome.setPadding(dp(28), dp(20), dp(28), dp(20));
-            TextView title = label("Novels.db", 30);
-            title.setTypeface(null, Typeface.BOLD);
-            welcome.addView(title);
-            TextView help = label("连接你的实例，搜索和阅读小说。", 16);
-            help.setPadding(0, dp(12), 0, dp(16));
-            welcome.addView(help);
-            welcome.addView(button("连接实例", this::settings));
-            show(Screen.ONLINE, welcome);
-            return;
-        }
+    private void showWeb(URI page, Screen back) {
+        if (switchingInstance || instance == null) return;
         boolean created = browser == null;
         if (created) {
             browser = new Browser(this, instance, controls, this);
             browser.setInk(ink);
         }
-        show(Screen.ONLINE, browser);
-        if (created) browser.loadUrl(instance.base.toString());
+        if (page != null) readerMode = "";
+        signingIn = false;
+        webRead = null;
+        watchedWebRead = null;
+        webReturn = back;
+        show(Screen.WEB, browser);
+        if (page != null || created) browser.loadUrl((page == null ? instance.base : page).toString());
     }
 
-    private void settings() {
-        if (switchingInstance) return;
-        LinearLayout fields = column();
-        fields.setPadding(dp(24), dp(4), dp(24), dp(4));
-        TextView addressLabel = label("实例地址", 14);
-        fields.addView(addressLabel);
-        EditText address = new EditText(this);
-        address.setId(View.generateViewId());
-        addressLabel.setLabelFor(address.getId());
-        address.setSingleLine();
-        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setHint("https://example.org/library/");
-        if (instance != null) address.setText(instance.base.toString());
-        fields.addView(address);
-        fields.addView(label("局域网 HTTP 不加密，请仅在可信网络使用。", 14));
+    private void openSettings() {
+        if (settingsOpen || switchingInstance) return;
+        if (screen == Screen.WEB && browser != null) hideKeyboard();
+        settingsOpen = true;
+        updateBrowserVisibility();
+        publish();
+    }
 
-        CheckBox mode = new CheckBox(this);
-        mode.setText("墨水屏模式 · 高对比灰阶");
-        mode.setChecked(ink);
-        mode.setMinHeight(dp(48));
-        fields.addView(mode);
-        AlertDialog panel = dialog().setTitle("设置").setView(fields)
-            .setNegativeButton("取消", null)
-            .setNeutralButton("返回实例首页", (dialog, which) -> {
-                showOnline();
-                if (browser != null) browser.loadUrl(instance.base.toString());
-            })
-            .setPositiveButton("保存", null).create();
-        panel.show();
-        panel.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(instance == null ? View.GONE : View.VISIBLE);
-        panel.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String entered = address.getText().toString().trim();
-            Instance next = instance;
-            if (!entered.isEmpty()) {
-                try {
-                    next = Instance.parse(entered);
-                } catch (IllegalArgumentException error) {
-                    address.setError("请输入完整的 HTTP 或 HTTPS 实例地址。");
-                    return;
-                }
-            } else if (instance != null) {
-                address.setError("请输入实例地址。");
-                return;
+    private void closeSettings() {
+        if (!settingsOpen) return;
+        hideKeyboard();
+        settingsOpen = false;
+        updateBrowserVisibility();
+        publish();
+    }
+
+    private void saveSettings(String entered, boolean enabled, boolean useVolume) {
+        if (!settingsOpen || switchingInstance) return;
+        entered = entered.trim();
+        if (entered.isEmpty() && instance != null) throw new IllegalArgumentException("请输入实例地址。");
+        Instance next = entered.isEmpty() ? null : Instance.parse(entered);
+        boolean reconnect = next != null && (instance == null || !next.base.equals(instance.base));
+        if (reconnect) instance = next;
+        ink = enabled;
+        volumePageKeys = useVolume;
+        prefs.edit().putBoolean("ink", ink).putBoolean("volumePageKeys", volumePageKeys).apply();
+        if (reconnect) {
+            connectNewInstance();
+        } else {
+            if (browser != null) browser.setInk(ink);
+            if (textPage != null) {
+                textPage.setBackgroundColor(paper());
+                textPage.setTextColor(primaryText());
             }
-            boolean reconnect = next != null && (instance == null || !next.base.equals(instance.base));
-            instance = next;
-            ink = mode.isChecked();
-            prefs.edit().putBoolean("ink", ink).apply();
-            panel.dismiss();
-            if (reconnect) {
-                connectNewInstance();
-            } else if (screen == Screen.SHELF) {
-                if (browser != null) browser.setInk(ink);
-                showShelf();
-            } else {
-                if (browser != null) browser.setInk(ink);
-                if (textPage != null) {
-                    textPage.setBackgroundColor(paper());
-                    textPage.setTextColor(primaryText());
-                }
-                drawChrome();
-            }
-        });
+            closeSettings();
+        }
     }
 
     private void connectNewInstance() {
         destroyBrowser();
         readerMode = "";
         switchingInstance = true;
-        TextView waiting = label("正在连接实例…", 16);
-        waiting.setGravity(Gravity.CENTER);
-        show(Screen.ONLINE, waiting);
-        // Cookie scopes do not include ports. Clear the old session before loading a different
-        // instance, including one which shares the old host.
+        loginRequired = false;
+        resetCatalog();
+        show(Screen.DISCOVER, null);
+        // Cookies are shared across ports. Clear the old session before loading the new instance.
         CookieManager cookies = CookieManager.getInstance();
+        String address = instance.base.toString();
         cookies.removeAllCookies(removed -> {
-            switchingInstance = false;
             cookies.flush();
-            prefs.edit().putString("instance", instance.base.toString()).apply();
-            if (screen == Screen.ONLINE && !isDestroyed() && !isFinishing()) showOnline();
+            prefs.edit().putString("instance", address).apply();
+            onUi(() -> {
+                switchingInstance = false;
+                publish();
+                if (screen == Screen.FILES) loadDirectory("", "");
+                else if (screen == Screen.DISCOVER) checkSession();
+            });
         });
     }
 
-    private void showShelf() {
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout list = column();
-        list.setPadding(dp(16), dp(16), dp(16), dp(16));
-        TextView title = label("离线书库", 24);
-        title.setTypeface(null, Typeface.BOLD);
-        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        list.addView(title);
-        try {
-            List<Library.Book> books = library.list();
-            if (books.isEmpty()) {
-                TextView empty = label("暂无下载。打开在线书籍后选择「下载原件」。", 16);
-                empty.setPadding(0, dp(12), 0, 0);
-                list.addView(empty);
+    private void resetCatalog() {
+        searchVersion++;
+        searchQuery = "";
+        searchId = "";
+        nextSearchPage = 0;
+        searchLoading = false;
+        searchSubmitted = false;
+        searchError = "";
+        searchItems = new ArrayList<>();
+        directoryVersion++;
+        directoryPath = "";
+        directory = null;
+        directoryLoading = false;
+        directoryError = "";
+    }
+
+    private Catalog catalog() { return new Catalog(instance, transfers()); }
+
+    private void checkSession() {
+        if (instance == null || switchingInstance) return;
+        Instance requested = instance;
+        Transfers client = transfers();
+        IO.execute(() -> {
+            try {
+                client.readJson(requested.base.resolve("api/account"));
+                onUi(() -> { if (requested == instance) { loginRequired = false; publish(); } });
+            } catch (IOException | JSONException error) {
+                onUi(() -> {
+                    if (requested == instance && status(error) == 401) { loginRequired = true; publish(); }
+                });
             }
-            for (Library.Book book : books) {
-                LinearLayout item = row();
-                item.setPadding(0, dp(6), 0, dp(6));
-                place(item, button(book.name, () -> openOffline(book)), 3);
-                Button menu = button("管理", () -> bookActions(book));
-                menu.setContentDescription("管理 " + book.name);
-                place(item, menu, 1);
-                list.addView(item);
-            }
-        } catch (IOException error) {
-            list.addView(label("无法读取下载书目。", 16));
+        });
+    }
+
+    private static int status(Exception error) {
+        return error instanceof Transfers.Problem problem ? problem.status : 0;
+    }
+
+    private String catalogError(Exception error, boolean search) {
+        int code = status(error);
+        if (code == 401 || code == 302 || code == 303) {
+            loginRequired = true;
+            return "请登录实例后继续。";
         }
-        scroll.addView(list);
-        show(Screen.SHELF, scroll);
+        if (code == 404 && search) return "此实例需要更新服务端才能在 App 内搜索。";
+        if (code == 409 && !search) return "目录分页已过期，请刷新此目录。";
+        if (code == 400 && search) return "检索词无效，请检查后重试。";
+        if (code == 403) return "实例拒绝了请求，请检查账号权限。";
+        return search ? "搜索失败，请检查网络后重试。" : "无法读取目录，请检查网络后重试。";
+    }
+
+    private void search(String query, int page) {
+        if (instance == null || switchingInstance || searchLoading) return;
+        query = query.trim();
+        if (query.isEmpty()) {
+            searchQuery = "";
+            searchItems = new ArrayList<>();
+            searchSubmitted = false;
+            nextSearchPage = 0;
+            searchId = "";
+            searchError = "";
+            publish();
+            return;
+        }
+        searchQuery = query;
+        if (page == 1) {
+            searchItems = new ArrayList<>();
+            nextSearchPage = 0;
+            searchId = "";
+        }
+        searchLoading = true;
+        searchSubmitted = true;
+        searchError = "";
+        publish();
+        int request = ++searchVersion;
+        String expression = query;
+        String event = searchId;
+        Catalog client = catalog();
+        IO.execute(() -> {
+            try {
+                Catalog.SearchPage result = client.search(expression, page, event);
+                onUi(() -> {
+                    if (request != searchVersion) return;
+                    searchItems.addAll(result.items());
+                    searchId = result.searchId();
+                    nextSearchPage = result.nextPage();
+                    searchLoading = false;
+                    loginRequired = false;
+                    publish();
+                });
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                onUi(() -> {
+                    if (request != searchVersion) return;
+                    searchLoading = false;
+                    searchError = catalogError(error, true);
+                    if (loginRequired) searchItems = new ArrayList<>();
+                    publish();
+                });
+            }
+        });
+    }
+
+    private void loadDirectory(String path, String cursor) {
+        if (instance == null || switchingInstance) return;
+        if (!cursor.isEmpty() && directoryLoading) return;
+        directoryPath = path;
+        directoryLoading = true;
+        directoryError = "";
+        if (cursor.isEmpty()) directory = null;
+        publish();
+        int request = ++directoryVersion;
+        Catalog client = catalog();
+        IO.execute(() -> {
+            try {
+                Catalog.Directory result = client.list(path, cursor);
+                onUi(() -> {
+                    if (request != directoryVersion) return;
+                    if (!cursor.isEmpty() && directory != null) {
+                        List<Map<String, Object>> rows = new ArrayList<>(directory.items());
+                        rows.addAll(result.items());
+                        directory = new Catalog.Directory(result.path(), result.title(), result.breadcrumbs(),
+                            rows, result.cursor());
+                    } else {
+                        directory = result;
+                    }
+                    directoryLoading = false;
+                    loginRequired = false;
+                    publish();
+                });
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                onUi(() -> {
+                    if (request != directoryVersion) return;
+                    directoryLoading = false;
+                    directoryError = catalogError(error, false);
+                    if (loginRequired) directory = null;
+                    publish();
+                });
+            }
+        });
+    }
+
+    private void loadShelf() {
+        try {
+            shelfBooks = library.list();
+            shelfError = false;
+        } catch (IOException error) {
+            shelfBooks = Collections.emptyList();
+            shelfError = true;
+        }
+    }
+
+    private interface ReaderPage {
+        URI resolve() throws IOException;
+    }
+
+    private void downloadAndOpen(ReaderPage requestPage) {
+        if (instance == null || switchingInstance || downloading) return;
+        Instance requested = instance;
+        Transfers client = transfers();
+        int request = screenVersion;
+        Screen back = activeTab();
+        downloading = true;
+        opening = "正在下载并打开…";
+        publish();
+        IO.execute(() -> {
+            try {
+                URI page = requestPage.resolve();
+                String id = Uri.parse(page.toString()).getQueryParameter("document_id");
+                Library.Book cached = Catalog.isDocument(id)
+                    ? library.find(new Library.Origin(requested.libraryKey(), id)) : null;
+                Transfers.Source source = cached == null ? client.readerChoices(page, false).get(0).source() : null;
+                Library.Book book = cached != null ? cached : source != null ? client.save(source) : null;
+                onUi(() -> {
+                    downloading = false;
+                    opening = "";
+                    if (book != null) loadShelf();
+                    if (requested == instance && request == screenVersion && !settingsOpen) {
+                        if (book != null) openSaved(book);
+                        else showWeb(page, back);
+                    }
+                    publish();
+                });
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                onUi(() -> {
+                    downloading = false;
+                    opening = "";
+                    if (requested == instance && request == screenVersion) {
+                        if (status(error) == 401) loginRequired = true;
+                        transferError(error);
+                    }
+                    publish();
+                });
+            }
+        });
+    }
+
+    @Override public boolean openReaderLink(URI page) {
+        if (screen != Screen.WEB) return false;
+        Uri url = Uri.parse(page.toString());
+        if ("folder".equals(url.getQueryParameter("mode"))) return false;
+        Set<String> parameters = url.getQueryParameterNames();
+        if (parameters.contains("reader_search") || parameters.contains("reader_term")
+                || parameters.contains("reader_page")) return false;
+        if (!Catalog.isDocument(url.getQueryParameter("document_id"))
+                && url.getQueryParameter("resnum") == null && url.getQueryParameter("rcludi") == null) return false;
+        downloadAndOpen(() -> page);
+        return true;
+    }
+
+    @Override public void pageCommitted(String route, boolean signedIn) {
+        if (screen != Screen.WEB) return;
+        if (route.equals("/login") && !signingIn && !loginRequired) {
+            resetCatalog();
+            loginRequired = true;
+            publish();
+        }
+        if (!signingIn) {
+            if (signedIn) {
+                loginRequired = false;
+                publish();
+            }
+            return;
+        }
+        if (route.equals("/login") || route.equals("/register") || route.equals("/account/password")) return;
+        Screen back = webReturn;
+        String query = searchQuery;
+        resetCatalog();
+        loginRequired = false;
+        showNative(back);
+        if (back == Screen.DISCOVER && !query.isEmpty()) search(query, 1);
+    }
+
+    private void openSaved(Library.Book book) {
+        if (book.isText()) {
+            openOffline(book);
+        } else if (tryOpenExternal(book)) {
+            reading.opened(book);
+            publish();
+        } else if (canReadOnline(book)) {
+            openOnline(book);
+        } else {
+            bookActions(book);
+        }
+    }
+
+    private boolean canReadOnline(Library.Book book) {
+        return instance != null && !switchingInstance && book.origin != null
+            && instance.libraryKey().equals(book.origin.instance());
+    }
+
+    private void openOnline(Library.Book book) {
+        URI page = Catalog.readerPage(instance, book.origin.document());
+        showWeb(page, activeTab());
+        webRead = new OnlineRead(book, page);
     }
 
     private void bookActions(Library.Book book) {
-        dialog().setTitle(book.name).setItems(new String[] {"使用其他应用打开", "保存原件到设备", "删除下载"},
-            (dialog, index) -> {
-                if (index == 0) openExternal(book);
-                if (index == 1) export(book);
-                if (index == 2) confirmDelete(book);
-            }).show();
+        String[] actions = canReadOnline(book)
+            ? new String[] {"使用其他应用打开", "保存原件到设备", "删除下载", "在线阅读"}
+            : new String[] {"使用其他应用打开", "保存原件到设备", "删除下载"};
+        dialog().setTitle(book.name).setItems(actions, (dialog, index) -> {
+            switch (index) {
+                case 0 -> openExternal(book);
+                case 1 -> export(book);
+                case 2 -> confirmDelete(book);
+                case 3 -> openOnline(book);
+                default -> { }
+            }
+        }).show();
     }
 
     private void confirmDelete(Library.Book book) {
@@ -421,7 +829,9 @@ public final class MainActivity extends Activity implements Browser.Host {
                     library.delete(book);
                     revokeUriPermission(book.uri(this), Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     prefs.edit().remove("position:" + book.id).apply();
-                    showShelf();
+                    reading.remove(book);
+                    loadShelf();
+                    publish();
                 } catch (IOException error) {
                     message("删除失败，请重试。");
                 }
@@ -429,30 +839,21 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void openOffline(Library.Book book) {
-        if (!book.isText()) {
-            bookActions(book);
-            return;
-        }
-        LinearLayout document = column();
-        document.setBackgroundColor(paper());
-        TextView title = label(book.name, 16);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setMaxLines(1);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setPadding(dp(18), dp(9), dp(18), dp(8));
-        document.addView(title);
-        textPage = label("正在打开文件…", 19);
+        readerReturn = activeTab();
+        textPage = new ReaderPageView();
+        textPage.setText("正在打开文件…");
+        textPage.setTextSize(19);
+        textPage.setTextColor(primaryText());
         textPage.setBackgroundColor(paper());
         textPage.setLineSpacing(dp(3), 1.25f);
         textPage.setIncludeFontPadding(false);
         textPage.setFocusableInTouchMode(true);
         textPage.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
         textPage.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
-        textPage.setPadding(dp(18), dp(6), dp(18), dp(6));
-        document.addView(textPage, new LinearLayout.LayoutParams(-1, 0, 1));
+        textPage.setPadding(dp(18), dp(12), dp(18), dp(6));
         openBook = book;
         resumeOffset = prefs.getInt("position:" + book.id, 0);
-        show(Screen.TEXT, document);
+        show(Screen.TEXT, textPage);
         textPage.requestFocus();
         TextView view = textPage;
         int request = screenVersion;
@@ -468,6 +869,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                 onUi(() -> {
                     if (request != screenVersion) return;
                     pages = new TextPages(content);
+                    reading.opened(book);
                     if (view.getWidth() > 0 && view.getHeight() > 0) {
                         pages.measure(view, resumeOffset);
                         refreshPage();
@@ -483,6 +885,62 @@ public final class MainActivity extends Activity implements Browser.Host {
         });
     }
 
+    private final class ReaderPageView extends TextView {
+        private final GestureDetector gestures;
+        private int tapDirection = 1;
+
+        ReaderPageView() {
+            super(MainActivity.this);
+            setClickable(true);
+            gestures = new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent event) { return true; }
+
+                @Override public boolean onSingleTapUp(MotionEvent event) {
+                    tapDirection = event.getX() < getWidth() * 0.25f ? -1 : 1;
+                    return performClick();
+                }
+
+                @Override public boolean onFling(MotionEvent start, MotionEvent finish, float vx, float vy) {
+                    if (start == null || finish == null) return false;
+                    float dx = finish.getX() - start.getX();
+                    float dy = finish.getY() - start.getY();
+                    if (Math.abs(dx) < Math.max(dp(48), getWidth() * 0.12f)
+                            || Math.abs(dx) <= Math.abs(dy) * 1.3f) return false;
+                    turnOffline(dx < 0 ? 1 : -1);
+                    return true;
+                }
+            });
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            gestures.onTouchEvent(event);
+            return true;
+        }
+
+        @Override public boolean performClick() {
+            super.performClick();
+            turnOffline(tapDirection);
+            tapDirection = 1;
+            return true;
+        }
+
+        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, "向后翻页"));
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "向前翻页"));
+        }
+
+        @Override public boolean performAccessibilityAction(int action, Bundle arguments) {
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                turnOffline(action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ? -1 : 1);
+                return true;
+            }
+            return super.performAccessibilityAction(action, arguments);
+        }
+    }
+
     private void turnOffline(int direction) {
         if (pages == null) return;
         pages.turn(direction, textPage);
@@ -493,23 +951,28 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void refreshPage() {
         textPage.setText(pages.content(textPage));
-        updatePageControls();
-    }
-
-    private void updatePageControls() {
-        pageBack.setEnabled(pages != null && pages.canTurnBack());
-        pageNext.setEnabled(pages != null && pages.canTurnForward(textPage));
-        pageNumber.setText(pages == null ? "" : "第 " + pages.pageNumber() + " 页");
+        publish();
     }
 
     private void openExternal(Library.Book book) {
+        if (tryOpenExternal(book)) {
+            reading.opened(book);
+            publish();
+        } else {
+            message("未安装可打开此格式的应用。可通过「管理」保存原件。");
+        }
+    }
+
+    private boolean tryOpenExternal(Library.Book book) {
         Uri uri = book.uri(this);
-        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, book.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, book.mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setClipData(ClipData.newUri(getContentResolver(), book.name, uri));
         try {
             startActivity(intent);
+            return true;
         } catch (ActivityNotFoundException error) {
-            message("未安装可打开此格式的应用。可通过「管理」保存原件。");
+            return false;
         }
     }
 
@@ -569,8 +1032,23 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override public void readerChanged(String mode) {
+        OnlineRead read = webRead;
+        Browser view = browser;
+        if ("book".equals(mode) && read != null && watchedWebRead != read && view != null
+                && read.page().toString().equals(view.getUrl())) {
+            watchedWebRead = read;
+            view.awaitRenderedDocument(read.page(), read.book().origin.document(),
+                () -> webRead == read && browser == view && screen == Screen.WEB
+                    && !isFinishing() && !isDestroyed(),
+                () -> {
+                    webRead = null;
+                    watchedWebRead = null;
+                    reading.opened(read.book());
+                });
+        }
+        if (readerMode.equals(mode)) return;
         readerMode = mode;
-        if (screen == Screen.ONLINE) drawFooter();
+        if (screen == Screen.WEB) publish();
     }
 
     @Override public void download(URI url) {
@@ -579,10 +1057,12 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private Transfers transfers() {
-        return new Transfers(instance, library, browser.getSettings().getUserAgentString());
+        String agent = browser == null ? WebSettings.getDefaultUserAgent(this) : browser.getSettings().getUserAgentString();
+        return new Transfers(instance, library, agent);
     }
 
-    private void downloadReader() {
+    @Override public void downloadReader() {
+        if (!isReading() || screen != Screen.WEB) return;
         String url = browser.getUrl();
         if (url == null || readerMode.isEmpty()) return;
         boolean folder = "folder".equals(readerMode);
@@ -592,7 +1072,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             try {
                 List<Transfers.Choice> files = client.readerChoices(URI.create(url), folder);
                 onUi(() -> {
-                    if (request != screenVersion || browser == null || !url.equals(browser.getUrl())) return;
+                    if (request != screenVersion || settingsOpen || browser == null || !url.equals(browser.getUrl())) return;
                     if (files.isEmpty()) {
                         message("阅读清单里没有可下载的文件。");
                     } else if (folder) {
@@ -627,7 +1107,10 @@ public final class MainActivity extends Activity implements Browser.Host {
                 Library.Book book = client.save(source);
                 onUi(() -> {
                     message("已下载到离线书库 · " + book.name);
-                    if (screen == Screen.SHELF) showShelf();
+                    if (screen == Screen.SHELF || screen == Screen.HISTORY || screen == Screen.ANALYSIS) {
+                        loadShelf();
+                        publish();
+                    }
                 });
             } catch (IOException | IllegalArgumentException error) {
                 onUi(() -> transferError(error));
@@ -650,13 +1133,21 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        int key = event.getKeyCode();
-        if (screen == Screen.TEXT && event.hasNoModifiers()
-                && (key == KeyEvent.KEYCODE_PAGE_UP || key == KeyEvent.KEYCODE_PAGE_DOWN)) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                turnOffline(key == KeyEvent.KEYCODE_PAGE_UP ? -1 : 1);
+        if (isReading() && event.hasNoModifiers()) {
+            int direction = switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_LEFT -> -1;
+                case KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> 1;
+                case KeyEvent.KEYCODE_VOLUME_UP -> volumePageKeys ? -1 : 0;
+                case KeyEvent.KEYCODE_VOLUME_DOWN -> volumePageKeys ? 1 : 0;
+                default -> 0;
+            };
+            if (direction != 0) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    if (screen == Screen.TEXT) turnOffline(direction);
+                    else browser.turn(direction);
+                }
+                return true;
             }
-            return true;
         }
         return super.dispatchKeyEvent(event);
     }
@@ -666,9 +1157,16 @@ public final class MainActivity extends Activity implements Browser.Host {
     @Override public void onBackPressed() { goBack(); }
 
     private void goBack() {
-        if (screen == Screen.TEXT) showShelf();
-        else if (screen == Screen.SHELF && instance != null) showOnline();
-        else if (screen == Screen.ONLINE && browser != null && browser.canGoBack()) browser.goBack();
+        if (settingsOpen) closeSettings();
+        else if (screen == Screen.TEXT) showNative(readerReturn);
+        else if (screen == Screen.WEB && signingIn) showNative(webReturn);
+        else if (screen == Screen.WEB && browser != null && browser.canGoBack()) browser.goBack();
+        else if (screen == Screen.WEB) showNative(webReturn);
+        else if (screen == Screen.ANALYSIS) showNative(Screen.MORE);
+        else if (screen == Screen.FILES && directory != null && directory.breadcrumbs().size() > 1) {
+            List<Map<String, String>> crumbs = directory.breadcrumbs();
+            loadDirectory(crumbs.get(crumbs.size() - 2).get("path"), "");
+        } else if (screen != Screen.DISCOVER) showNative(Screen.DISCOVER);
         else finish();
     }
 
@@ -683,8 +1181,10 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override protected void onDestroy() {
-        super.onDestroy();
+        shellStarted = false;
+        shell.destroy();
         destroyBrowser();
+        super.onDestroy();
     }
 
     private void destroyBrowser() {

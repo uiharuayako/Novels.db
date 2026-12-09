@@ -21,9 +21,9 @@ The project targets search and reading across very large novel libraries. Capaci
 
 Install the [signed APK](https://github.com/uiharuayako/Novels.db/releases/latest) on a phone, tablet or E Ink device running Android 8.0 or later. Open **Connect to an instance** (连接实例), enter the full URL of an existing Novels.db instance, such as `https://example.org/library/`, and sign in with your existing account.
 
-- **Read online.** Search the full library, open books, and use your bookshelf, history and shares. Online reading positions sync through your account.
-- **Take books offline.** Download the original file from the search results or reader. TXT and Markdown source files up to 32 MiB support in-app pagination and local progress. You can export other formats such as EPUB and PDF or open them in a compatible app.
-- **Use E Ink mode.** Enable high-contrast grayscale and instant page turns in Settings. Use the Previous and Next buttons or hardware keys mapped to Page Up and Page Down.
+- **Discover and Files.** Native search in Discover requires server 0.2.0 or later. Web Discover opens the instance’s recommendations and filters and works with older instances.
+- **Save books to your shelf.** Tap a supported book in Discover or Files to save the original to your device and open it. TXT and Markdown source files up to 32 MiB support in-app pagination and local progress. History and reading analytics in More show activity on this device.
+- **Read full screen.** The footer shows your progress. Tap the left margin to go back, or tap the right side or swipe left to go forward. Use Page Up / Page Down or the arrow keys. More → Settings offers volume-key paging and high-contrast E Ink mode.
 
 <p align="center">
   <img src="docs/images/android-search.png" width="248" alt="Full-text search in the Novels.db Android app">

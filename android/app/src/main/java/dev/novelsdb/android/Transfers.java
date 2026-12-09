@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -28,12 +29,21 @@ final class Transfers {
     private static final Pattern HEADER_NAME = Pattern.compile(
         "(?:^|;)\\s*filename\\s*=\\s*(?:\"([^\"]*)\"|([^;]*))", Pattern.CASE_INSENSITIVE);
 
-    record Source(URI url, String name, long size) {}
+    record Source(URI url, String name, long size, Library.Origin origin) {
+        Source(URI url, String name, long size) { this(url, name, size, null); }
+    }
     record Choice(String label, Source source) {}
 
     // Only these exception messages are safe to show. Network errors can contain signed URLs.
     static final class Problem extends IOException {
-        Problem(String message) { super(message); }
+        final int status;
+
+        Problem(String message) { this(0, message); }
+
+        Problem(int status, String message) {
+            super(message);
+            this.status = status;
+        }
     }
 
     private final Instance instance;
@@ -70,14 +80,34 @@ final class Transfers {
     }
 
     private JSONObject readManifest(Uri endpoint) throws IOException, JSONException {
-        HttpURLConnection response = open(URI.create(endpoint.toString()));
+        return readJson(URI.create(endpoint.toString()));
+    }
+
+    JSONObject readJson(URI endpoint) throws IOException, JSONException {
+        return requestJson(endpoint, null, null);
+    }
+
+    JSONObject requestJson(URI endpoint, JSONObject body, String csrf) throws IOException, JSONException {
+        HttpURLConnection response = open(endpoint);
         try {
+            response.setRequestProperty("Accept", "application/json");
+            if (body != null) {
+                byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
+                response.setRequestMethod("POST");
+                response.setRequestProperty("Content-Type", "application/json");
+                response.setRequestProperty("X-CSRF-Token", csrf);
+                response.setFixedLengthStreamingMode(data.length);
+                response.setDoOutput(true);
+                try (OutputStream stream = response.getOutputStream()) {
+                    stream.write(data);
+                }
+            }
             checkStatus(response);
-            if (!"application/json".equals(mediaType(response))) throw new Problem("实例未返回阅读清单。");
-            try (InputStream body = response.getInputStream()) {
+            if (!"application/json".equals(mediaType(response))) throw new Problem("实例未返回有效数据。");
+            try (InputStream stream = response.getInputStream()) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
-                for (int count; (count = body.read(buffer)) != -1;) bytes.write(buffer, 0, count);
+                for (int count; (count = stream.read(buffer)) != -1;) bytes.write(buffer, 0, count);
                 return new JSONObject(bytes.toString("UTF-8"));
             }
         } finally {
@@ -96,7 +126,9 @@ final class Transfers {
         String path = item.optString("relativePath", item.optString("path"));
         // Folder manifests can have relative paths, while book metadata may have absolute server paths.
         String label = !path.isEmpty() && !path.startsWith("/") && !path.contains(":") ? path : name;
-        return new Choice(label, new Source(url, name, size));
+        String document = item.optString("documentId");
+        Library.Origin origin = document.matches("[a-f0-9]{32}") ? new Library.Origin(instance.libraryKey(), document) : null;
+        return new Choice(label, new Source(url, name, size, origin));
     }
 
     private Source searchedPdf(URI download, String resultIndex) throws IOException {
@@ -125,6 +157,8 @@ final class Transfers {
     }
 
     Library.Book save(Source source) throws IOException {
+        Library.Book existing = library.find(source.origin());
+        if (existing != null) return existing;
         HttpURLConnection response = open(source.url());
         boolean pdf = false;
         try {
@@ -162,14 +196,14 @@ final class Transfers {
             }
             try (InputStream body = response.getInputStream()) {
                 return library.add(safeName(name), Library.mimeFor(name, mime), body,
-                    source.size() >= 0 ? source.size() : length);
+                    source.size() >= 0 ? source.size() : length, source.origin());
             }
         } finally {
             response.disconnect();
         }
     }
 
-    private HttpURLConnection open(URI url) throws IOException {
+    HttpURLConnection open(URI url) throws IOException {
         if (!instance.sameOrigin(url) || instance.route(url).isEmpty()) {
             throw new Problem("已阻止下载非当前实例的地址。");
         }
@@ -184,14 +218,14 @@ final class Transfers {
         return response;
     }
 
-    private static void checkStatus(HttpURLConnection response) throws IOException {
+    static void checkStatus(HttpURLConnection response) throws IOException {
         int status = response.getResponseCode();
         if (status == 200) return;
         if (status == 401 || (status >= 300 && status < 400)) {
-            throw new Problem("服务器要求登录或重定向了请求，请返回实例确认会话。");
+            throw new Problem(status, "服务器要求登录或重定向了请求，请返回实例确认会话。");
         }
-        if (status == 403) throw new Problem("没有下载权限或文件链接已失效，请重新打开文档。");
-        throw new Problem("实例下载失败（HTTP " + status + "）。");
+        if (status == 403) throw new Problem(status, "没有下载权限或文件链接已失效，请重新打开文档。");
+        throw new Problem(status, "实例请求失败（HTTP " + status + "）。");
     }
 
     private static String mediaType(HttpURLConnection response) {

@@ -2,20 +2,40 @@ plugins {
     id 'com.android.application' version '9.1.1'
 }
 
+def nshOutput = rootProject.layout.buildDirectory.dir('nsh')
+def prepareNsh = tasks.register('prepareNsh', Exec) {
+    def script = rootProject.file('prepare_nsh.py')
+    inputs.file(script)
+    inputs.files(rootProject.fileTree('../native-shell') { exclude '.nsh/**' })
+    outputs.dir(nshOutput)
+    def python = System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3'
+    commandLine(python, script, nshOutput.get().asFile)
+}
+
+dependencies {
+    implementation(files(nshOutput.map { it.file('nsh.aar') }).builtBy(prepareNsh))
+}
+
 android {
     namespace 'dev.novelsdb.android'
     compileSdk 37
+    ndkVersion '29.0.14206865'
     enableKotlin = false
 
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/licenseAssets').get().asFile)
+
+    sourceSets.main.assets.srcDir(nshOutput.get().dir('assets').asFile)
 
     defaultConfig {
         applicationId 'dev.novelsdb.android'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 3
+        versionName '0.3.0'
     }
+
+    // Match NSH release APKs: compress the runtimes for distribution and extract on install.
+    packaging.jniLibs.useLegacyPackaging = true
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -29,7 +49,7 @@ def packageLicense = tasks.register('packageLicense', Sync) {
 }
 
 tasks.named('preBuild') {
-    dependsOn(packageLicense)
+    dependsOn(packageLicense, prepareNsh)
 }
 
 tasks.withType(JavaCompile).configureEach {
