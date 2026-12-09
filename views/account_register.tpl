@@ -3,6 +3,7 @@
   <p class="account-eyebrow">JOIN YOUR LIBRARY</p>
   <h1>创建阅读账号</h1>
   <p class="account-muted">填写用户名和密码即可注册，无需邮箱验证。</p>
+  <p class="account-muted">管理员可查看账号保留的搜索、最近阅读和成功登录记录。</p>
   %if error:
   <p class="account-error" role="alert">{{error}}</p>
   %end

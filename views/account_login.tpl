@@ -2,7 +2,7 @@
 <main id="main-content" tabindex="-1" class="account-page account-narrow">
   <p class="account-eyebrow">WELCOME TO YOUR LIBRARY</p>
   <h1>登录，继续阅读</h1>
-  <p class="account-muted">文档库由所有账号共享；搜索历史、阅读进度与偏好仅对当前账号显示。</p>
+  <p class="account-muted">文档库由所有账号共享。管理员可查看账号保留的搜索、最近阅读和成功登录记录。</p>
   %if registered:
   <p class="account-notice" role="status">注册成功，请使用新账号登录。</p>
   %end

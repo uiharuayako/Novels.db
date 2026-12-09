@@ -30,6 +30,7 @@
   <section class="account-card">
     <h2>登录设备</h2>
     <p class="account-muted">设备名称来自浏览器，供识别参考。</p>
+    <p><a href="{{app_url('/account/logins')}}">查看登录记录</a>（保留最近 180 天，最多 500 条）</p>
     <ul class="account-list">
     %for item in sessions:
       <li>

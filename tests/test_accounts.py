@@ -102,6 +102,42 @@ def test_session_token_is_hashed_and_revocation_is_immediate(store, users):
     assert Store(store.path).get_session(token) is None
 
 
+def test_login_history_extends_old_database_and_survives_session_revocation(store, users):
+    admin, member = users
+    # Existing schema-v1 databases do not have this extension.
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute("SELECT 1 FROM sqlite_master WHERE name='login_history'").fetchone() is None
+    _, session = store.authenticate('member', PASSWORD, address='192.0.2.10', device_label='Browser')
+    store.revoke_session(member['id'], session['id'])
+    record = Store(store.path).list_logins(member['id'])['items'][0]
+    assert (record['address'], record['device_label']) == ('192.0.2.10', 'Browser')
+    assert not store.list_logins(admin['id'])['items']
+    with sqlite3.connect(store.path) as connection:
+        connection.execute('UPDATE login_history SET created_at=0')
+    assert not store.list_logins(member['id'])['items']
+    store.cleanup()
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute('SELECT count(*) FROM login_history').fetchone()[0] == 0
+
+
+def test_login_history_pagination_and_account_deletion(store, users):
+    admin, member = users
+    store.authenticate('member', PASSWORD, address='192.0.2.1')
+    with sqlite3.connect(store.path) as connection:
+        now = time.time()
+        connection.executemany('INSERT INTO login_history VALUES(?,?,?,?,?)',
+                               [(f'login-{i:02}', member['id'], now, '192.0.2.1', '') for i in range(23)])
+    first = store.list_logins(member['id'], limit=10)
+    second = store.list_logins(member['id'], limit=10, cursor=first['next_cursor'])
+    third = store.list_logins(member['id'], limit=10, cursor=second['next_cursor'])
+    ids = [item['id'] for page in (first, second, third) for item in page['items']]
+    assert len(ids) == len(set(ids)) == 24
+    assert third['next_cursor'] is None
+    store.update_user(admin['id'], member['id'], 'delete')
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute('SELECT count(*) FROM login_history').fetchone()[0] == 0
+
+
 def test_disabled_role_and_password_changes_revoke_sessions(store, users):
     admin, member = users
     token, _ = store.authenticate("member", PASSWORD)

@@ -183,6 +183,11 @@ RECOMMENDATION_SCHEMA = (
     "CREATE INDEX IF NOT EXISTS recommendations_user ON search_recommendations(user_id,updated_at DESC)",
 )
 
+LOGIN_HISTORY_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS login_history(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at REAL NOT NULL, address TEXT NOT NULL, device_label TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS login_history_user ON login_history(user_id,created_at DESC,id DESC)",
+)
+
 
 class Store:
     def __init__(self, path=None):
@@ -192,6 +197,7 @@ class Store:
         self.registration_path = self.path + ".registration.json"
         self._shares_initialized = False
         self._recommendations_initialized = False
+        self._login_history_initialized = False
 
     @contextlib.contextmanager
     def _connection(self, write=False):
@@ -553,6 +559,7 @@ class Store:
         return [hashlib.sha256((kind + ":" + str(value)).encode()).hexdigest() for kind, value in (("user", username), ("address", address or "unknown"))]
 
     def authenticate(self, username, password, address="", device_label="", remember=False):
+        self._ensure_login_history()
         normalized = str(username).lower()[:256]
         keys, now = self._buckets(normalized, address), time.time()
         with self._connection() as connection:
@@ -586,10 +593,29 @@ class Store:
                 if new_hash:
                     connection.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, row["id"]))
                 connection.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,NULL,?)", (session_id, hashlib.sha256(token.encode()).hexdigest(), row["id"], row["auth_version"], now, now, now + 7 * DAY, now + 30 * DAY, str(device_label)[:200]))
+                connection.execute("INSERT INTO login_history VALUES(?,?,?,?,?)", (_id(), row["id"], now, str(address or '')[:100], str(device_label or '')[:200]))
+                self._cap(connection, "login_history", row["id"], "created_at", 500)
                 connection.execute("DELETE FROM sessions WHERE user_id=? AND id NOT IN (SELECT id FROM sessions WHERE user_id=? ORDER BY created_at DESC LIMIT 20)", (row["id"], row["id"]))
         if not valid:
             raise AuthenticationError("Invalid credentials or too many attempts; try again later")
         return token, self.get_session(token)
+
+    def _ensure_login_history(self):
+        if self._login_history_initialized:
+            return
+        with self._connection(write=True) as connection:
+            for statement in LOGIN_HISTORY_SCHEMA:
+                connection.execute(statement)
+        self._login_history_initialized = True
+
+    def list_logins(self, user_id, limit=20, cursor=None):
+        self._ensure_login_history()
+        limit, after = self._page(limit, cursor)
+        where = " AND (created_at<? OR (created_at=? AND id<?))" if after else ""
+        arguments = (user_id, time.time() - 180 * DAY) + ((after[0], after[0], after[1]) if after else ()) + (limit + 1,)
+        with self._connection() as connection:
+            rows = connection.execute("SELECT id,created_at,address,device_label FROM login_history WHERE user_id=? AND created_at>?" + where + " ORDER BY created_at DESC,id DESC LIMIT ?", arguments).fetchall()
+        return self._paged(rows, limit, "created_at", dict)
 
     def get_session(self, raw_token):
         if not isinstance(raw_token, str) or not 20 <= len(raw_token) <= 256:
@@ -1133,9 +1159,11 @@ class Store:
     def cleanup(self):
         self._ensure_shares()
         self._ensure_recommendations()
+        self._ensure_login_history()
         now, removed = time.time(), {}
         # Bounded batches keep each transaction short; the scheduler is the single caller.
         tasks = [("sessions", "revoked_at IS NOT NULL OR idle_expires_at<=? OR absolute_expires_at<=?", (now, now)), ("search_history", "(status='success' AND completed_at<=?) OR (status!='success' AND created_at<=?)", (now - 90 * DAY, now - DAY)), ("reading_history", "last_opened_at<=?", (now - 180 * DAY,)), ("reading_progress", "updated_at<=? AND NOT " + _shelf_protects_progress("reading_progress"), (now - 365 * DAY,)), ("folder_resume", "updated_at<=? AND NOT " + _shelf_protects_folder("folder_resume"), (now - 365 * DAY,)), ("login_throttle", "expires_at<=?", (now,))]
+        tasks.append(("login_history", "created_at<=?", (now - 180 * DAY,)))
         with self._maintenance_lock():
             for table, where, arguments in tasks:
                 removed[table] = 0
@@ -1204,6 +1232,7 @@ class Store:
                 os.replace(staging, self.path)
                 self._shares_initialized = False
                 self._recommendations_initialized = False
+                self._login_history_initialized = False
             except sqlite3.DatabaseError as exc:
                 raise ValidationError("Backup is not a valid application database") from exc
             finally:
