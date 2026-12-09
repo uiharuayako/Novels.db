@@ -1,15 +1,14 @@
-<p align="center">
-  <a href="https://linux.do">
-    <img alt="LINUX DO" src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" />
-  </a>
-</p>
-
 <div align="center">
   <img src="static/novels-db.svg" width="76" height="76" alt="Novels.db 标志">
   <h1>Novels.db <sup>ND</sup></h1>
   <p><strong>面向超大规模小说数据库的全文检索阅读器</strong></p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
-  <p><a href="#快速开始">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="CONTRIBUTING.md">参与贡献</a> · <a href="https://github.com/uiharuayako/Novels.db/issues">反馈问题</a></p>
+  <p>
+    <a href="https://github.com/uiharuayako/Novels.db/releases/latest"><img alt="下载 Android APK" src="https://img.shields.io/github/v/release/uiharuayako/Novels.db?filter=android-v%2A&amp;style=flat-square&amp;label=Android%20APK&amp;logo=android&amp;logoColor=white&amp;color=315b46"></a>
+    <a href="https://github.com/uiharuayako/Novels.db/pkgs/container/novels.db"><img alt="GHCR 容器镜像" src="https://img.shields.io/badge/Docker-GHCR-315f82?style=flat-square&amp;logo=docker&amp;logoColor=white"></a>
+    <a href="https://github.com/uiharuayako/Novels.db/actions/workflows/container.yml"><img alt="容器构建状态" src="https://img.shields.io/github/actions/workflow/status/uiharuayako/Novels.db/container.yml?branch=master&amp;style=flat-square&amp;label=Container%20CI&amp;logo=githubactions&amp;logoColor=white"></a>
+  </p>
+  <p><a href="#快速开始">部署服务端</a> · <a href="#android-客户端">Android 客户端</a> · <a href="docs/README.md">文档</a> · <a href="#欢迎参与">参与贡献</a></p>
 </div>
 
 **Novels.db（ND）** 主要基于 [recoll-webui](https://framagit.org/medoc92/recollwebui)，由 [Recoll](https://www.recoll.org/) 提供全文索引与检索。记得一句对白，却忘了书名？搜索正文，打开命中的小说，加入书架，下次接着上次的位置读。
@@ -18,7 +17,20 @@
 
 ![Novels.db 发现页：全文搜索、继续阅读和小说推荐](docs/images/discovery.png)
 
-使用 Android 手机或墨水屏阅读器的用户可查看 [Novels.db Android 客户端](android/README.md)，连接已有实例并下载离线阅读。
+## Android 客户端
+
+在 Android 8.0 或更高版本的手机、平板和墨水屏设备上安装 [正式签名 APK](https://github.com/uiharuayako/Novels.db/releases/latest)。打开「连接实例」，填入现有 Novels.db 的完整地址，例如 `https://example.org/library/`，再用原账号登录。
+
+- **在线阅读**　全文搜索、书架、历史、分享与在线阅读使用同一实例，在线阅读位置按账号同步。
+- **离线书库**　在搜索结果或阅读页下载原件。TXT 和 Markdown 原文可在 App 内分页续读，单文件上限 32 MiB。EPUB、PDF 等原件可另存，或交给设备上的兼容阅读器。
+- **墨水屏模式**　在「设置」启用高对比灰阶和即时翻页。阅读时可点上一页或下一页，也可用映射为 Page Up / Page Down 的设备按键。
+
+<p align="center">
+  <img src="docs/images/android-search.png" width="248" alt="Novels.db Android 在线全文搜索">
+  <img src="docs/images/android-eink.png" width="248" alt="Novels.db Android 离线书库的墨水屏分页">
+</p>
+
+安装、格式支持和自建 APK 的步骤见 [Android 使用指南](android/README.md)。
 
 ## 从检索到阅读
 
@@ -51,7 +63,7 @@
 ## 工作方式
 
 ```text
-小说文件 → Recoll 索引 → Novels.db → 浏览器搜索与阅读
+小说文件 → Recoll 索引 → Novels.db → 浏览器 / Android
                          └─ SQLite：账号、书架、历史与进度
 ```
 
@@ -217,6 +229,7 @@ python webui-standalone.py -c /path/to/recoll-config
 | 文档 | 内容 |
 | --- | --- |
 | [文档导航](docs/README.md) | 部署、阅读、开发与维护者参考资料 |
+| [Android 使用指南](android/README.md) | 安装、离线格式、墨水屏设置及构建 |
 | [运维与功能指南](docs/operations.rst) | 完整安装、配置、格式限制、代理与数据维护 |
 | [账号与阅读数据](docs/accounts-and-history.md) | 权限、注册、保留规则、备份与恢复 |
 | [systemd 部署](README-systemd.rst) | 长期运行、服务账号与定时清理 |
@@ -227,7 +240,9 @@ python webui-standalone.py -c /path/to/recoll-config
 
 ## 欢迎参与
 
-欢迎提交 **PR、问题反馈、文档修正、翻译与阅读体验改进**。中文、English 都可以；第一次贡献也欢迎。从 [CONTRIBUTING.md](CONTRIBUTING.md) 开始，大幅改动建议先开 Issue 沟通目标和范围。
+欢迎提交 **PR、问题反馈、文档修正、翻译与阅读体验改进**。中文和 English 均可。首次参与可阅读 [贡献指南](CONTRIBUTING.md)，也可在 [GitHub Issues](https://github.com/uiharuayako/Novels.db/issues) 提出问题或讨论改动。
+
+<a href="https://linux.do"><img alt="LINUX DO 社区" src="docs/images/linux-do-badge.svg"></a>
 
 ## 致谢
 
