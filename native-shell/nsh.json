@@ -1,0 +1,17 @@
+{
+  "name": "Novels.db",
+  "id": "dev.novelsdb.android",
+  "version": "0.2.0",
+  "build": 2,
+  "capabilities": {
+    "host": [
+      "novels.navigate",
+      "novels.saveSettings",
+      "novels.instanceHome",
+      "novels.openBook",
+      "novels.manageBook",
+      "novels.turn",
+      "novels.download"
+    ]
+  }
+}

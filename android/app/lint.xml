@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <issue id="NotificationPermission">
+        <!-- The embedded SDK contains Notifications. The bundled shell grants only host calls. -->
+        <ignore regexp="usage from com\.longbridge\.nsh\.Notifications\)" />
+    </issue>
+</lint>

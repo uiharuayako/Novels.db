@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'android/**'
+      - 'native-shell/**'
       - '.github/workflows/android.yml'
   push:
     branches: [master]
     paths:
       - 'android/**'
+      - 'native-shell/**'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
@@ -32,7 +34,7 @@ jobs:
       - name: Install Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platforms;android-37.0 build-tools;36.0.0'
+          packages: 'platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865'
       - name: Build release APK and run lint
         working-directory: android
         run: ./gradlew --no-daemon lintDebug assembleRelease

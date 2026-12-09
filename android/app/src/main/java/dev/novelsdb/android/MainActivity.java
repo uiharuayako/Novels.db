@@ -6,34 +6,25 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
 import android.text.Layout;
-import android.text.TextUtils;
-import android.view.Gravity;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ImageView;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.longbridge.nsh.NshComponent;
+import com.longbridge.nsh.NshView;
 
 import org.json.JSONException;
 
@@ -43,9 +34,15 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 public final class MainActivity extends Activity implements Browser.Host {
     private static final int UPLOAD = 1;
@@ -65,16 +62,16 @@ public final class MainActivity extends Activity implements Browser.Host {
     private enum Screen { ONLINE, SHELF, TEXT }
     private Screen screen = Screen.ONLINE;
 
-    private LinearLayout root;
-    private LinearLayout tabs;
+    private NshView shell;
+    private FrameLayout root;
     private FrameLayout frame;
-    private LinearLayout footer;
+    private boolean shellStarted;
+    private boolean settingsOpen;
+    private List<Map<String, String>> shelfBooks = Collections.emptyList();
+    private boolean shelfError;
     private Library.Book openBook;
     private TextPages pages;
     private TextView textPage;
-    private TextView pageNumber;
-    private Button pageBack;
-    private Button pageNext;
     private int resumeOffset;
     private int screenVersion;
     private ValueCallback<Uri[]> upload;
@@ -104,14 +101,17 @@ public final class MainActivity extends Activity implements Browser.Host {
         if (!address.isEmpty()) instance = Instance.parse(address);
         if (saved != null) exportId = saved.getString("exportId");
 
-        root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        tabs = row();
+        root = new FrameLayout(this);
+        root.setFocusableInTouchMode(true);
         frame = new FrameLayout(this);
-        footer = row();
-        root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(footer);
-        root.addView(tabs);
+        shell = new NshView(this);
+        shell.setErrorListener(error -> {
+            Log.e("NovelsShell", error);
+            message("无法打开应用界面。");
+        });
+        shell.registerComponent("novels.document", context -> new DocumentSurface());
+        registerShellActions();
+        root.addView(shell, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -130,6 +130,8 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         if (prefs.getBoolean("offline", false)) showShelf();
         else showOnline();
+        shell.setParams(shellState());
+        shellStarted = shell.loadAssetBundle("nsh");
     }
 
     private int dp(float size) {
@@ -138,134 +140,143 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private int paper() { return ink ? Color.WHITE : 0xFFF6F5F0; }
     private int chrome() { return ink ? Color.WHITE : 0xFFFFFEFA; }
-    private int accent() { return ink ? Color.BLACK : 0xFF315B46; }
     private int primaryText() { return ink ? Color.BLACK : 0xFF263B31; }
 
     AlertDialog.Builder dialog() {
         return ink ? new AlertDialog.Builder(this, R.style.InkDialog) : new AlertDialog.Builder(this);
-
     }
 
-    private TextView label(String text, int size) {
-        TextView view = new TextView(this);
-        view.setTextColor(primaryText());
-        view.setTextSize(size);
-        view.setText(text);
-        return view;
+    // The trusted bundle mounts this slot for the session WebView or the measured text page.
+    // Reparent the frame instead of rebuilding either document when the shell changes routes.
+    private final class DocumentSurface implements NshComponent {
+        private final FrameLayout container = new FrameLayout(MainActivity.this);
+
+        DocumentSurface() {
+            if (frame.getParent() instanceof ViewGroup parent) parent.removeView(frame);
+            container.addView(frame, new FrameLayout.LayoutParams(-1, -1));
+            if (textPage != null) textPage.requestFocus();
+        }
+
+        @Override public View view() { return container; }
+        @Override public void setProp(String name, Object value) {}
+        @Override public void destroy() { container.removeView(frame); }
     }
 
-    private GradientDrawable shape(int color, int radius, int border) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        if (border != 0) shape.setStroke(dp(1), border);
-        return shape;
+    private void registerShellActions() {
+        shell.handle("novels.navigate", (data, reply) -> {
+            if ("online".equals(data)) showOnline();
+            else if ("shelf".equals(data)) showShelf();
+            else if ("settings".equals(data)) openSettings();
+            else if ("cancelSettings".equals(data)) closeSettings();
+            else {
+                reply.reject("未知页面。");
+                return;
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.saveSettings", (data, reply) -> {
+            if (!(data instanceof Map<?, ?> fields) || !(fields.get("address") instanceof String entered)
+                    || !(fields.get("ink") instanceof Boolean enabled)) {
+                reply.reject("无法读取设置。");
+                return;
+            }
+            try {
+                saveSettings(entered, enabled);
+                reply.resolve(null);
+            } catch (IllegalArgumentException error) {
+                reply.reject(error.getMessage());
+            }
+        });
+        shell.handle("novels.instanceHome", (data, reply) -> {
+            if (instance != null && !switchingInstance) {
+                showOnline();
+                browser.loadUrl(instance.base.toString());
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.openBook", (data, reply) -> {
+            withBook(data, this::openOffline);
+            reply.resolve(null);
+        });
+        shell.handle("novels.manageBook", (data, reply) -> {
+            withBook(data, this::bookActions);
+            reply.resolve(null);
+        });
+        shell.handle("novels.turn", (data, reply) -> {
+            if (!settingsOpen && data instanceof Number value) {
+                int direction = value.intValue();
+                if (direction == -1 || direction == 1) {
+                    if (screen == Screen.TEXT) turnOffline(direction);
+                    else if (screen == Screen.ONLINE && browser != null && ink && !readerMode.isEmpty()) {
+                        browser.turn(direction);
+                    }
+                }
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.download", (data, reply) -> {
+            if (!settingsOpen && screen == Screen.ONLINE && browser != null) downloadReader();
+            reply.resolve(null);
+        });
     }
 
-    private Drawable surface(int color, int radius, int border) {
-        return new RippleDrawable(ColorStateList.valueOf(ink ? 0x33000000 : 0x33315B46),
-            shape(color, radius, border), null);
+    private void withBook(Object id, Consumer<Library.Book> action) {
+        if (settingsOpen || screen != Screen.SHELF || !(id instanceof String key)) return;
+        try {
+            action.accept(library.get(key));
+        } catch (IOException error) {
+            message("无法读取此书目。");
+            showShelf();
+        }
     }
 
-    private Button button(String title, Runnable click) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(title);
-        button.setTextColor(new ColorStateList(new int[][] {
-            new int[] {-android.R.attr.state_enabled}, new int[0]
-        }, new int[] {0xFF858B85, primaryText()}));
-        button.setTextSize(14);
-        button.setPadding(dp(16), 0, dp(16), 0);
-        button.setMinHeight(dp(48));
-        button.setMinimumHeight(dp(48));
-        button.setBackground(surface(ink ? Color.WHITE : 0xFFFFFEFA, 8,
-            ink ? Color.BLACK : 0xFFCFD8CA));
-        button.setStateListAnimator(null);
-        button.setOnClickListener(view -> click.run());
-        return button;
+    private Map<String, Object> shellState() {
+        Map<String, Object> state = new HashMap<>();
+        state.put("screen", settingsOpen ? "settings" : screen.name().toLowerCase(Locale.ROOT));
+        state.put("address", instance == null ? "" : instance.base.toString());
+        state.put("switching", switchingInstance);
+        state.put("ink", ink);
+        state.put("readingOnline", browser != null && !readerMode.isEmpty());
+        if (screen == Screen.SHELF) {
+            state.put("books", shelfBooks);
+            state.put("shelfError", shelfError);
+        } else if (openBook != null) {
+            state.put("title", openBook.name);
+            state.put("page", pages == null ? 0 : pages.pageNumber());
+            state.put("canTurnBack", pages != null && pages.canTurnBack());
+            state.put("canTurnForward", pages != null && pages.canTurnForward(textPage));
+        }
+        return state;
     }
 
-    private Button navigation(String title, int icon, boolean selected, Runnable click) {
-        Button item = button(title, click);
-        item.setTextSize(12);
-        item.setTextColor(selected ? accent() : (ink ? Color.BLACK : 0xFF69766D));
-        item.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
-        item.setPadding(dp(4), dp(6), dp(4), dp(6));
-        item.setMinHeight(dp(64));
-        item.setMinimumHeight(dp(64));
-        item.setBackground(surface(selected ? (ink ? 0xFFE2E2E2 : 0xFFEAF0E7) : chrome(), 12, 0));
-        Drawable glyph = getDrawable(icon).mutate();
-        glyph.setTint(selected ? accent() : (ink ? Color.BLACK : 0xFF69766D));
-        glyph.setBounds(0, 0, dp(22), dp(22));
-        item.setCompoundDrawables(null, glyph, null, null);
-        item.setCompoundDrawablePadding(dp(3));
-        item.setSelected(selected);
-        return item;
-    }
-
-    private LinearLayout row() {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(8), 0, dp(8), 0);
-        return row;
-    }
-
-    private LinearLayout column() {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        return column;
-    }
-
-    private void place(LinearLayout row, View view, float weight) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, weight);
-        params.setMargins(dp(2), 0, dp(2), 0);
-        row.addView(view, params);
-    }
-
-    private void drawChrome() {
+    private void publish() {
         root.setBackgroundColor(paper());
         getWindow().setStatusBarColor(chrome());
         getWindow().setNavigationBarColor(chrome());
-        tabs.setBackgroundColor(chrome());
-        tabs.setPadding(dp(16), dp(6), dp(16), dp(6));
-        footer.setBackgroundColor(chrome());
-        footer.setPadding(dp(12), dp(6), dp(12), dp(6));
-        tabs.removeAllViews();
-        place(tabs, navigation("在线", R.drawable.ic_online, screen == Screen.ONLINE, this::showOnline), 1);
-        place(tabs, navigation("离线书库", R.drawable.ic_shelf, screen != Screen.ONLINE, this::showShelf), 1);
-        place(tabs, navigation("设置", R.drawable.ic_settings, false, this::settings), 1);
-        drawFooter();
+        if (shellStarted) shell.send("novels.state", shellState());
     }
 
-    private void drawFooter() {
-        footer.removeAllViews();
-        if (screen == Screen.ONLINE && !readerMode.isEmpty()) {
-            if (ink) {
-                place(footer, button("上一页", () -> browser.turn(-1)), 1);
-                place(footer, button("下一页", () -> browser.turn(1)), 1);
-            }
-            place(footer, button("下载原件", this::downloadReader), 1);
-        } else if (screen == Screen.TEXT) {
-            pageBack = button("上一页", () -> turnOffline(-1));
-            pageNext = button("下一页", () -> turnOffline(1));
-            pageNumber = label("", 14);
-            pageNumber.setGravity(Gravity.CENTER);
-            pageNumber.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            place(footer, pageBack, 1);
-            place(footer, pageNumber, 1);
-            place(footer, pageNext, 1);
-            updatePageControls();
+    private void hideKeyboard() {
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+        root.requestFocus();
+    }
+
+    private void updateBrowserVisibility() {
+        if (browser == null) return;
+        boolean visible = screen == Screen.ONLINE && !settingsOpen;
+        browser.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) browser.onResume();
+        else {
+            browser.clearFocus();
+            browser.onPause();
         }
-        footer.setVisibility(footer.getChildCount() == 0 ? View.GONE : View.VISIBLE);
     }
 
     private void show(Screen next, View content) {
-        if (screen == Screen.ONLINE && next != Screen.ONLINE && browser != null) {
-            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(browser.getWindowToken(), 0);
-            browser.clearFocus();
-            root.setFocusableInTouchMode(true);
-            root.requestFocus();
+        if (settingsOpen || (screen == Screen.ONLINE && next != Screen.ONLINE && browser != null)) {
+            hideKeyboard();
         }
+        settingsOpen = false;
         screenVersion++;
         screen = next;
         if (next != Screen.TEXT) {
@@ -277,56 +288,17 @@ public final class MainActivity extends Activity implements Browser.Host {
             View child = frame.getChildAt(i);
             if (child != browser && child != content) frame.removeViewAt(i);
         }
-        if (browser != null) {
-            browser.setVisibility(next == Screen.ONLINE ? View.VISIBLE : View.GONE);
-            if (next == Screen.ONLINE) browser.onResume();
-            else browser.onPause();
+        updateBrowserVisibility();
+        if (content != null && content.getParent() == null) {
+            frame.addView(content, new FrameLayout.LayoutParams(-1, -1));
         }
-        if (content.getParent() == null) frame.addView(content, new FrameLayout.LayoutParams(-1, -1));
         prefs.edit().putBoolean("offline", next != Screen.ONLINE).apply();
-        drawChrome();
+        publish();
     }
 
     private void showOnline() {
         if (switchingInstance) return;
-        if (instance == null) {
-            LinearLayout welcome = column();
-            welcome.setGravity(Gravity.CENTER);
-            welcome.setPadding(dp(32), dp(24), dp(32), dp(24));
-            ImageView mark = new ImageView(this);
-            mark.setImageResource(R.drawable.ic_novels);
-            mark.setContentDescription(null);
-            LinearLayout.LayoutParams markSize = new LinearLayout.LayoutParams(dp(72), dp(72));
-            markSize.bottomMargin = dp(24);
-            welcome.addView(mark, markSize);
-            TextView eyebrow = label("YOUR PERSONAL LIBRARY", 11);
-            eyebrow.setTextColor(ink ? Color.BLACK : 0xFF69766D);
-            eyebrow.setLetterSpacing(0.12f);
-            eyebrow.setGravity(Gravity.CENTER);
-            welcome.addView(eyebrow);
-            TextView title = label("Novels.db", 32);
-            title.setGravity(Gravity.CENTER);
-            title.setTypeface(null, Typeface.BOLD);
-            title.setPadding(0, dp(8), 0, 0);
-            welcome.addView(title);
-            TextView help = label("连接你的私人书库，随时搜索与阅读。", 15);
-            help.setGravity(Gravity.CENTER);
-            help.setTextColor(ink ? Color.BLACK : 0xFF69766D);
-            help.setPadding(0, dp(12), 0, dp(28));
-            welcome.addView(help);
-            Button connect = button("连接实例", this::settings);
-            connect.setTextColor(Color.WHITE);
-            connect.setTypeface(null, Typeface.BOLD);
-            connect.setBackground(surface(ink ? Color.BLACK : accent(), 8, 0));
-            connect.setMinHeight(dp(52));
-            welcome.addView(connect, new LinearLayout.LayoutParams(dp(200), -2));
-            ScrollView welcomeScroll = new ScrollView(this);
-            welcomeScroll.setFillViewport(true);
-            welcomeScroll.addView(welcome);
-            show(Screen.ONLINE, welcomeScroll);
-            return;
-        }
-        boolean created = browser == null;
+        boolean created = instance != null && browser == null;
         if (created) {
             browser = new Browser(this, instance, controls, this);
             browser.setInk(ink);
@@ -335,160 +307,81 @@ public final class MainActivity extends Activity implements Browser.Host {
         if (created) browser.loadUrl(instance.base.toString());
     }
 
-    private void settings() {
-        if (switchingInstance) return;
-        LinearLayout fields = column();
-        fields.setPadding(dp(24), dp(4), dp(24), dp(4));
-        TextView addressLabel = label("实例地址", 14);
-        fields.addView(addressLabel);
-        EditText address = new EditText(this);
-        address.setId(View.generateViewId());
-        addressLabel.setLabelFor(address.getId());
-        address.setSingleLine();
-        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setHint("https://example.org/library/");
-        if (instance != null) address.setText(instance.base.toString());
-        fields.addView(address);
-        fields.addView(label("局域网 HTTP 不加密，请仅在可信网络使用。", 14));
+    private void openSettings() {
+        if (settingsOpen || switchingInstance) return;
+        if (screen == Screen.ONLINE && browser != null) hideKeyboard();
+        settingsOpen = true;
+        updateBrowserVisibility();
+        publish();
+    }
 
-        CheckBox mode = new CheckBox(this);
-        mode.setText("墨水屏模式 · 高对比灰阶");
-        mode.setChecked(ink);
-        mode.setMinHeight(dp(48));
-        fields.addView(mode);
-        AlertDialog panel = dialog().setTitle("设置").setView(fields)
-            .setNegativeButton("取消", null)
-            .setNeutralButton("返回实例首页", (dialog, which) -> {
-                showOnline();
-                if (browser != null) browser.loadUrl(instance.base.toString());
-            })
-            .setPositiveButton("保存", null).create();
-        panel.show();
-        panel.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(instance == null ? View.GONE : View.VISIBLE);
-        panel.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String entered = address.getText().toString().trim();
-            Instance next = instance;
-            if (!entered.isEmpty()) {
-                try {
-                    next = Instance.parse(entered);
-                } catch (IllegalArgumentException error) {
-                    address.setError("请输入完整的 HTTP 或 HTTPS 实例地址。");
-                    return;
-                }
-            } else if (instance != null) {
-                address.setError("请输入实例地址。");
-                return;
+    private void closeSettings() {
+        if (!settingsOpen) return;
+        hideKeyboard();
+        settingsOpen = false;
+        updateBrowserVisibility();
+        publish();
+    }
+
+    private void saveSettings(String entered, boolean enabled) {
+        if (!settingsOpen || switchingInstance) return;
+        entered = entered.trim();
+        if (entered.isEmpty() && instance != null) throw new IllegalArgumentException("请输入实例地址。");
+        Instance next = entered.isEmpty() ? null : Instance.parse(entered);
+        boolean reconnect = next != null && (instance == null || !next.base.equals(instance.base));
+        instance = next;
+        ink = enabled;
+        prefs.edit().putBoolean("ink", ink).apply();
+        if (reconnect) {
+            connectNewInstance();
+        } else {
+            if (browser != null) browser.setInk(ink);
+            if (textPage != null) {
+                textPage.setBackgroundColor(paper());
+                textPage.setTextColor(primaryText());
             }
-            boolean reconnect = next != null && (instance == null || !next.base.equals(instance.base));
-            instance = next;
-            ink = mode.isChecked();
-            prefs.edit().putBoolean("ink", ink).apply();
-            panel.dismiss();
-            if (reconnect) {
-                connectNewInstance();
-            } else if (screen == Screen.SHELF) {
-                if (browser != null) browser.setInk(ink);
-                showShelf();
-            } else {
-                if (browser != null) browser.setInk(ink);
-                if (textPage != null) {
-                    textPage.setBackgroundColor(paper());
-                    textPage.setTextColor(primaryText());
-                }
-                drawChrome();
-            }
-        });
+            closeSettings();
+        }
     }
 
     private void connectNewInstance() {
         destroyBrowser();
         readerMode = "";
         switchingInstance = true;
-        TextView waiting = label("正在连接实例…", 16);
-        waiting.setGravity(Gravity.CENTER);
-        show(Screen.ONLINE, waiting);
-        // Cookie scopes do not include ports. Clear the old session before loading a different
-        // instance, including one which shares the old host.
+        show(Screen.ONLINE, null);
+        // Cookies are shared across ports. Clear the old session before loading the new instance.
         CookieManager cookies = CookieManager.getInstance();
+        String address = instance.base.toString();
         cookies.removeAllCookies(removed -> {
-            switchingInstance = false;
             cookies.flush();
-            prefs.edit().putString("instance", instance.base.toString()).apply();
-            if (screen == Screen.ONLINE && !isDestroyed() && !isFinishing()) showOnline();
+            prefs.edit().putString("instance", address).apply();
+            onUi(() -> {
+                switchingInstance = false;
+                if (screen == Screen.ONLINE) showOnline();
+                else publish();
+            });
         });
     }
 
-    private void showShelf() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout list = column();
-        list.setPadding(dp(24), dp(32), dp(24), dp(32));
-        list.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            int inset = Math.max(dp(24), (right - left - dp(640)) / 2);
-            if (view.getPaddingLeft() != inset) view.setPadding(inset, dp(32), inset, dp(32));
-        });
-        TextView eyebrow = label("YOUR LIBRARY", 11);
-        eyebrow.setLetterSpacing(0.1f);
-        eyebrow.setTextColor(ink ? Color.BLACK : 0xFF69766D);
-        list.addView(eyebrow);
-        TextView title = label("离线书库", 28);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setPadding(0, dp(6), 0, 0);
-        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        list.addView(title);
+    private void loadShelf() {
+        List<Map<String, String>> books = new ArrayList<>();
         try {
-            List<Library.Book> books = library.list();
-            TextView description = label(books.isEmpty() ? "将喜欢的书保存下来，随时阅读。" : "已下载 " + books.size() + " 本 · 保存在此设备", 14);
-            description.setTextColor(ink ? Color.BLACK : 0xFF69766D);
-            description.setPadding(0, dp(8), 0, dp(24));
-            list.addView(description);
-            if (books.isEmpty()) {
-                LinearLayout empty = column();
-                empty.setGravity(Gravity.CENTER);
-                empty.setPadding(dp(24), dp(32), dp(24), dp(32));
-                empty.setBackground(shape(ink ? Color.WHITE : 0xFFEEEFE6, 12, ink ? Color.BLACK : 0xFFDFE3D7));
-                ImageView icon = new ImageView(this);
-                icon.setImageResource(R.drawable.ic_shelf);
-                icon.setColorFilter(accent());
-                empty.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
-                TextView emptyTitle = label("书库还是空的", 18);
-                emptyTitle.setTypeface(null, Typeface.BOLD);
-                emptyTitle.setGravity(Gravity.CENTER);
-                emptyTitle.setPadding(0, dp(16), 0, dp(8));
-                empty.addView(emptyTitle);
-                TextView hint = label("打开在线书籍后，选择「下载原件」即可在这里阅读。", 14);
-                hint.setTextColor(ink ? Color.BLACK : 0xFF69766D);
-                hint.setGravity(Gravity.CENTER);
-                empty.addView(hint);
-                Button online = button("前往在线实例", this::showOnline);
-                LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
-                action.topMargin = dp(20);
-                empty.addView(online, action);
-                list.addView(empty);
+            for (Library.Book book : library.list()) {
+                Map<String, String> entry = new HashMap<>();
+                entry.put("id", book.id);
+                entry.put("name", book.name);
+                books.add(entry);
             }
-            for (Library.Book book : books) {
-                LinearLayout item = row();
-                item.setPadding(dp(16), dp(12), dp(12), dp(12));
-                item.setBackground(shape(ink ? Color.WHITE : 0xFFFFFEFA, 12, ink ? Color.BLACK : 0xFFDFE3D9));
-                Button open = button(book.name, () -> openOffline(book));
-                open.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                open.setMaxLines(2);
-                open.setEllipsize(TextUtils.TruncateAt.END);
-                open.setBackground(surface(ink ? Color.WHITE : 0xFFFFFEFA, 8, 0));
-                open.setContentDescription("打开 " + book.name);
-                place(item, open, 1);
-                Button menu = button("管理", () -> bookActions(book));
-                menu.setContentDescription("管理 " + book.name);
-                item.addView(menu, new LinearLayout.LayoutParams(-2, -2));
-                LinearLayout.LayoutParams card = new LinearLayout.LayoutParams(-1, -2);
-                card.bottomMargin = dp(12);
-                list.addView(item, card);
-            }
+            shelfError = false;
         } catch (IOException error) {
-            list.addView(label("无法读取下载书目。", 16));
+            shelfError = true;
         }
-        scroll.addView(list);
-        show(Screen.SHELF, scroll);
+        shelfBooks = books;
+    }
+
+    private void showShelf() {
+        loadShelf();
+        show(Screen.SHELF, null);
     }
 
     private void bookActions(Library.Book book) {
@@ -519,15 +412,10 @@ public final class MainActivity extends Activity implements Browser.Host {
             bookActions(book);
             return;
         }
-        LinearLayout document = column();
-        document.setBackgroundColor(paper());
-        TextView title = label(book.name, 16);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setMaxLines(1);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setPadding(dp(18), dp(9), dp(18), dp(8));
-        document.addView(title);
-        textPage = label("正在打开文件…", 19);
+        textPage = new TextView(this);
+        textPage.setText("正在打开文件…");
+        textPage.setTextSize(19);
+        textPage.setTextColor(primaryText());
         textPage.setBackgroundColor(paper());
         textPage.setLineSpacing(dp(3), 1.25f);
         textPage.setIncludeFontPadding(false);
@@ -535,10 +423,9 @@ public final class MainActivity extends Activity implements Browser.Host {
         textPage.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
         textPage.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
         textPage.setPadding(dp(18), dp(6), dp(18), dp(6));
-        document.addView(textPage, new LinearLayout.LayoutParams(-1, 0, 1));
         openBook = book;
         resumeOffset = prefs.getInt("position:" + book.id, 0);
-        show(Screen.TEXT, document);
+        show(Screen.TEXT, textPage);
         textPage.requestFocus();
         TextView view = textPage;
         int request = screenVersion;
@@ -579,13 +466,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void refreshPage() {
         textPage.setText(pages.content(textPage));
-        updatePageControls();
-    }
-
-    private void updatePageControls() {
-        pageBack.setEnabled(pages != null && pages.canTurnBack());
-        pageNext.setEnabled(pages != null && pages.canTurnForward(textPage));
-        pageNumber.setText(pages == null ? "" : "第 " + pages.pageNumber() + " 页");
+        publish();
     }
 
     private void openExternal(Library.Book book) {
@@ -655,8 +536,9 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override public void readerChanged(String mode) {
+        if (readerMode.equals(mode)) return;
         readerMode = mode;
-        if (screen == Screen.ONLINE) drawFooter();
+        if (screen == Screen.ONLINE) publish();
     }
 
     @Override public void download(URI url) {
@@ -678,7 +560,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             try {
                 List<Transfers.Choice> files = client.readerChoices(URI.create(url), folder);
                 onUi(() -> {
-                    if (request != screenVersion || browser == null || !url.equals(browser.getUrl())) return;
+                    if (request != screenVersion || settingsOpen || browser == null || !url.equals(browser.getUrl())) return;
                     if (files.isEmpty()) {
                         message("阅读清单里没有可下载的文件。");
                     } else if (folder) {
@@ -713,7 +595,10 @@ public final class MainActivity extends Activity implements Browser.Host {
                 Library.Book book = client.save(source);
                 onUi(() -> {
                     message("已下载到离线书库 · " + book.name);
-                    if (screen == Screen.SHELF) showShelf();
+                    if (screen == Screen.SHELF) {
+                        loadShelf();
+                        publish();
+                    }
                 });
             } catch (IOException | IllegalArgumentException error) {
                 onUi(() -> transferError(error));
@@ -737,7 +622,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
-        if (screen == Screen.TEXT && event.hasNoModifiers()
+        if (!settingsOpen && screen == Screen.TEXT && event.hasNoModifiers()
                 && (key == KeyEvent.KEYCODE_PAGE_UP || key == KeyEvent.KEYCODE_PAGE_DOWN)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 turnOffline(key == KeyEvent.KEYCODE_PAGE_UP ? -1 : 1);
@@ -752,7 +637,8 @@ public final class MainActivity extends Activity implements Browser.Host {
     @Override public void onBackPressed() { goBack(); }
 
     private void goBack() {
-        if (screen == Screen.TEXT) showShelf();
+        if (settingsOpen) closeSettings();
+        else if (screen == Screen.TEXT) showShelf();
         else if (screen == Screen.SHELF && instance != null) showOnline();
         else if (screen == Screen.ONLINE && browser != null && browser.canGoBack()) browser.goBack();
         else finish();
@@ -769,8 +655,10 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override protected void onDestroy() {
-        super.onDestroy();
+        shellStarted = false;
+        shell.destroy();
         destroyBrowser();
+        super.onDestroy();
     }
 
     private void destroyBrowser() {

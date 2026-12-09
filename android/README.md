@@ -1,6 +1,6 @@
 # Novels.db Android
 
-Android 客户端连接已有的 Novels.db 实例，提供在线搜索、账号书架、原件下载和离线阅读。适用于 Android 8.0（API 26）及以上。在线功能需要设备上的 Android System WebView 能正常加载实例页面。
+Android 客户端连接已有的 Novels.db 实例，提供在线搜索、账号书架、原件下载和离线阅读。适用于 Android 8.0（API 26）及以上，支持 arm64-v8a、armeabi-v7a 和 x86_64 设备。在线功能需要设备上的 Android System WebView 能正常加载实例页面。
 
 正式签名的 APK 和 SHA-256 校验文件由 GitHub Actions 构建并发布，可在 [GitHub Releases](https://github.com/uiharuayako/Novels.db/releases) 下载。此前安装调试版的设备需要先备份离线原件，再卸载调试版并安装正式版。
 
@@ -33,23 +33,33 @@ Android 客户端连接已有的 Novels.db 实例，提供在线搜索、账号�
 
 ## 构建与安装
 
-安装 JDK 17、Android SDK Platform 37.0、Android SDK Build Tools 36.0.0 和 Platform Tools。配置 `JAVA_HOME`、`ANDROID_HOME`，或在 Android Studio 中打开 `android/` 并指向对应 SDK。
+安装 JDK 17、Python 3、Android SDK Platform 37.0、Android SDK Build Tools 36.0.0、Platform Tools 和 NDK 29.0.14206865。配置 `JAVA_HOME`、`ANDROID_HOME`，或在 Android Studio 中打开 `android/` 并指向对应 SDK。
 
-在 `android/` 下执行。首次构建会下载 Gradle 9.3.1 和 Android Gradle Plugin 依赖。
+在 `android/` 下执行。首次构建会下载 Gradle 9.3.1、Android Gradle Plugin 依赖和 [Native Shell v0.8.1](https://github.com/longbridge/nsh/releases/tag/v0.8.1) 的宿主机 CLI 与 Android 嵌入库。Gradle 调用 [prepare_nsh.py](prepare_nsh.py) 校验官方发行包的 SHA-256、缓存至 `.gradle/novels-nsh/`，并将共享界面编译进 APK。Python 在 Windows 上以 `python` 调用，在 macOS 和 Linux 上以 `python3` 调用。设备启动时直接读取 APK 中的界面，不需要连接 NSH 开发服务器。
 
 ```powershell
 .\gradlew.bat assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-macOS 或 Linux 使用 `./gradlew assembleDebug`。调试 APK 使用本机调试签名。同一应用 ID 更换签名需要使用原签名重新构建，或先备份原件再卸载旧应用。
+macOS 或 Linux 使用 `./gradlew assembleDebug`。调试 APK 使用本机调试签名。同一应用 ID 与签名可直接覆盖升级，保留实例设置、会话、离线原件和阅读位置。更换签名需要使用原签名重新构建，或先备份原件再卸载旧应用。
+
+## 共享界面
+
+[App.tsx](../native-shell/App.tsx) 是共享 Native Shell 入口，提供欢迎页、设置、离线书库、导航和阅读控制。Android
+在 `novels.document` 原生组件内挂载保留会话的 WebView 或分页阅读页。在线页面由配置的实例直接提供。
+下载、文件选择和导出、外部打开、存储、WebView 会话以及分页测量由 Android 宿主管理。
+
+未来的平台宿主可用同一份 TSX 源码构建界面。启动时通过 `host.params` 提供界面状态，在状态变化时发送
+`novels.state` 事件，参见源码中的 `State`。注册 [nsh.json](../native-shell/nsh.json) 列出的导航、设置、书目及阅读操作，
+并给 `novels.document` 提供相应的原生文档视图。当前提供 Android 宿主。
 
 ## GitHub CI 与发布
 
-Android 目录及工作流的 PR 和主分支变更会触发 APK 构建与 Lint。在正式发布新版本时，提高 `app/build.gradle` 的 `versionCode`，更新 `versionName`，合入主分支后在 GitHub Actions 中手动运行 **Android APK**。工作流使用 `android-v<versionName>` 标签发布签名 APK 和 `SHA256SUMS`，已有版本的文件不覆盖。
+Android 目录、共享界面和工作流的 PR 及主分支变更会触发 APK 构建与 Lint。在正式发布新版本时，提高 `app/build.gradle` 的 `versionCode`，更新 `versionName`，合入主分支后在 GitHub Actions 中手动运行 **Android APK**。工作流使用 `android-v<versionName>` 标签发布签名 APK 和 `SHA256SUMS`，已有版本的文件不覆盖。
 
 发布使用仓库 Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` 和 `ANDROID_RELEASE_KEYSTORE_PASSWORD`。签名密钥的别名为 `novels-android`。后续版本继续使用同一签名密钥。
 
 ## 许可
 
-`android/` 下的 Novels.db Android 源码、图标、配置和文档使用 [MIT 许可](LICENSE)，APK 内附同一份许可文本。随项目提交的 [Gradle Wrapper](https://github.com/gradle/gradle/tree/v9.3.1) 脚本 `gradlew`、`gradlew.bat` 和 `gradle/wrapper/gradle-wrapper.jar` 使用 [Apache License 2.0](gradle/wrapper/LICENSE)。实例提供的服务端、WebUI 与阅读资源适用各自的[来源与许可](../docs/third-party.md)。
+`android/` 和 `native-shell/` 下的客户端源码、图标、配置和文档使用 [MIT 许可](LICENSE)。APK 内附 MIT 和 Native Shell 的 Apache 2.0 许可文本。NSH 嵌入库声明网络状态权限和进程内广播所用的应用签名权限。随项目提交的 [Gradle Wrapper](https://github.com/gradle/gradle/tree/v9.3.1) 脚本 `gradlew`、`gradlew.bat` 和 `gradle/wrapper/gradle-wrapper.jar` 使用 [Apache License 2.0](gradle/wrapper/LICENSE)。实例提供的服务端、WebUI 与阅读资源适用各自的[来源与许可](../docs/third-party.md)。
