@@ -27,13 +27,13 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
-from html import escape as html_escape
+from html import escape as html_escape, unescape as html_unescape
 from urllib.parse import parse_qsl, urlencode, quote as urlquote, unquote as urlunquote, urlsplit
 from recoll import recoll, rclextract, rclconfig
 import account_web
 from accounts import Store, ConflictError, NotFound, ValidationError, INTEGER_PREFERENCES
 from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
-from webui_data import ApplicationData, MARKUP_FORMATS
+from webui_data import ApplicationData, MARKUP_FORMATS, json_response, request_json
 from shares import ShareLinks
 from file_browser import DirectoryPager, CursorExpired
 
@@ -2027,19 +2027,8 @@ def main():
             'recent_readings': account_store.list_readings(account_web.current_user()['id'], limit=5)['items']}
 #}}}
 #{{{ results
-@bottle.route('/results')
-@bottle.view('results')
-def results():
-    config = get_config()
-    query = get_query(config)
-    event = appdata.search_event(config, query)
-    if not bottle.request.query.page:
-        # A missing page parameter means "first page" for the html interface. Left
-        # at 0 it would make recoll_search ignore webui_perpage and render the whole
-        # result set (up to maxresults), which takes seconds of cpu on large
-        # collections. An explicit page=0 keeps its "all results" meaning.
-        query['page'] = 1
-    qs = query_to_recoll_string(query)
+def search_page(config, query):
+    event = appdata.search_event(config, query, event_id=query.get('search_id', ''))
     try:
         res, nres, timer = recoll_search(query)
     except bottle.HTTPError:
@@ -2065,6 +2054,7 @@ def results():
                 raise NotFound('文档不可用')
             result['document_id'] = ref['id']
             result['reader_resumable'] = not bool(ref['ipath'])
+            result['reader_format'] = ref['format']
             result['reader_supported'] = ref['format'] in READER_SUPPORTED_FORMATS
             result['shelf_handle'] = account_web.sign_payload({'document_id': ref['id']}, 'shelf-add')
             result['on_shelf'] = account_store.is_on_shelf(account_web.current_user()['id'], ref['id'])
@@ -2076,6 +2066,63 @@ def results():
             bottle.request.environ['recoll.notice'] = '搜索已完成，部分书架操作暂不可用，请稍后重试。'
     appdata.finish_search(event, query, config, nres,
                           random.sample(list(dict.fromkeys(recommendation_ids)), min(3, len(set(recommendation_ids)))))
+    return res, nres, timer
+
+@bottle.route('/api/search', method=['GET', 'POST'])
+def search_api():
+    # A deliberate search uses the same CSRF-protected history path as the Web
+    # form. GET is read-only pagination (or an unrecorded search without an ID).
+    config = get_config()
+    if bottle.request.method == 'POST':
+        expression = request_json().get('query')
+        if not isinstance(expression, str):
+            return json_response({'message': '请输入检索词。'}, 400)
+        try:
+            query = appdata.prepare_search(config, {'query': expression.strip(), 'highlight': 0})
+        except ValidationError as error:
+            return json_response({'message': str(error)}, 400)
+    else:
+        query = get_query(config)
+        query['rcludi'] = ''
+        query['highlight'] = 0
+
+    query['page'] = max(1, query['page'])
+    if not query['query'].strip():
+        return json_response({'items': [], 'page': 1, 'next_page': None, 'search_id': ''})
+    # Apply the configured bound even for users whose HTML preference is "all".
+    config['perpage'] = min(20, config['perpage'] or 20)
+    res, total, _ = search_page(config, query)
+    page_size = config['perpage']
+    page = query['page']
+    items = []
+    for index, hit in enumerate(res, start=(page - 1) * page_size):
+        supported = hit.get('reader_supported', False)
+        preview_only = supported and not hit['reader_resumable']
+        item = {
+            'title': hit['label'], 'format': hit.get('reader_format', ''),
+            'snippet': html_unescape(hit.get('snippet', ''))[:600],
+            'document_id': hit['document_id'] if supported and not preview_only else None,
+        }
+        if preview_only:
+            preview_query = dict(query, resnum=index, rcludi=hit['rcludi'])
+            item['preview_url'] = account_web.app_url('/reader') + '?' + urlencode(preview_query)
+        items.append(item)
+    return json_response({
+        'items': items, 'page': page, 'next_page': page + 1 if page * page_size < total else None,
+        'search_id': query.get('search_id', ''),
+    })
+
+
+@bottle.route('/results')
+@bottle.view('results')
+def results():
+    config = get_config()
+    query = get_query(config)
+    if not bottle.request.query.page:
+        # An explicit page=0 keeps the Web "show all" behavior.
+        query['page'] = 1
+    qs = query_to_recoll_string(query)
+    res, nres, timer = search_page(config, query)
     saved_recommendations = {item['document_id'] for item in account_store.list_recommendations(
         account_web.current_user()['id'], library_key=appdata.scope(config))}
     for result in res:

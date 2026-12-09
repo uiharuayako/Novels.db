@@ -133,9 +133,8 @@ class ApplicationData:
                 query[key] = settings[key]
         return event
 
-    def begin_search(self):
-        config = self.webui.get_config()
-        query = self.validate_query(self.webui.get_query(config, bottle.request.forms))
+    def prepare_search(self, config, params):
+        query = self.validate_query(self.webui.get_query(config, params))
         query['page'] = 1
         query.pop('search_id', None)
         replay_id = bottle.request.forms.get('replay_id')
@@ -157,6 +156,10 @@ class ApplicationData:
             # Recording may be paused. The retained event is a read-only
             # snapshot reference across POST/redirect/GET, never a new event.
             query['search_id'] = replay_event['id']
+        return query
+
+    def begin_search(self):
+        query = self.prepare_search(self.webui.get_config(), bottle.request.forms)
         bottle.redirect(auth.app_url('/results') + '?' + urlencode(query), 303)
 
     def finish_search(self, event, query, config, result_count, recommendation_ids=None):

@@ -21,23 +21,28 @@ import java.util.Locale;
 import java.util.UUID;
 
 final class Library {
+    private static final Object ADD_LOCK = new Object();
     private final File root;
 
     Library(Context context) {
         root = new File(context.getFilesDir(), "library");
     }
 
+    record Origin(String instance, String document) {}
+
     static final class Book {
         final String id;
         final String name;
         final String mime;
         final File file;
+        final Origin origin;
 
-        Book(String id, String name, String mime, File file) {
+        Book(String id, String name, String mime, File file, Origin origin) {
             this.id = id;
             this.name = name;
             this.mime = mime;
             this.file = file;
+            this.origin = origin;
         }
 
         Uri uri(Context context) {
@@ -47,11 +52,29 @@ final class Library {
 
         boolean isText() {
             String extension = extension(name);
-            return extension.equals("txt") || extension.equals("md") || extension.equals("markdown");
+            return extension.equals("txt") || extension.equals("md") || extension.equals("markdown")
+                || (extension.isEmpty() && "text/plain".equals(mime));
         }
     }
 
-    Book add(String name, String mime, InputStream input, long expected) throws IOException {
+    Book find(Origin origin) throws IOException {
+        if (origin == null) return null;
+        for (Book book : list()) {
+            if (origin.equals(book.origin)) return book;
+        }
+        return null;
+    }
+
+    Book add(String name, String mime, InputStream input, long expected, Origin origin) throws IOException {
+        synchronized (ADD_LOCK) {
+            Book existing = find(origin);
+            if (existing != null) return existing;
+            return store(name, mime, input, expected, origin);
+        }
+    }
+
+    private Book store(String name, String mime, InputStream input, long expected, Origin origin)
+            throws IOException {
         String id = UUID.randomUUID().toString();
         File staging = new File(root, "." + id + ".part");
         File destination = new File(root, id);
@@ -64,10 +87,14 @@ final class Library {
             JSONObject metadata = new JSONObject();
             metadata.put("name", name);
             metadata.put("mime", mime);
+            if (origin != null) {
+                metadata.put("instance", origin.instance());
+                metadata.put("document_id", origin.document());
+            }
             Files.write(info.toPath(), metadata.toString().getBytes(StandardCharsets.UTF_8));
             // Only complete downloads become visible in the shelf.
             Files.move(staging.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE);
-            return new Book(id, name, mime, new File(destination, "content"));
+            return new Book(id, name, mime, new File(destination, "content"), origin);
         } catch (JSONException error) {
             throw new IOException("无法保存书目信息。", error);
         } finally {
@@ -106,7 +133,10 @@ final class Library {
         try {
             byte[] data = Files.readAllBytes(new File(entry, "info.json").toPath());
             JSONObject metadata = new JSONObject(new String(data, StandardCharsets.UTF_8));
-            return new Book(id, metadata.getString("name"), metadata.getString("mime"), payload);
+            String instance = metadata.optString("instance");
+            String document = metadata.optString("document_id");
+            Origin origin = instance.isEmpty() || document.isEmpty() ? null : new Origin(instance, document);
+            return new Book(id, metadata.getString("name"), metadata.getString("mime"), payload, origin);
         } catch (JSONException error) {
             throw new IOException("无法读取书目信息。", error);
         }

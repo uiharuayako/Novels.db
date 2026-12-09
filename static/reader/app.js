@@ -1951,10 +1951,12 @@ const renderSidebar = () => {
 };
 
 const setLoading = (text) => {
+  delete stage.dataset.openedDocument;
   stage.innerHTML = `<div class="reader-loading">${escapeHtml(text || '加载中…')}</div>`;
 };
 
 const setError = (text) => {
+  delete stage.dataset.openedDocument;
   stage.innerHTML = `<div class="reader-error">${escapeHtml(text || '加载失败')}</div>`;
 };
 
@@ -2748,6 +2750,7 @@ const finishDocumentOpen = async (item, openToken) => {
   }
   if (openToken !== state.openToken || accountSync.stopped) return;
   state.isOpening = false;
+  if (item.documentId) stage.dataset.openedDocument = item.documentId;
   await accountSync.rendered(item, state.folderMeta?.folderKey || state.folderMeta?.folder_key);
   if (openToken !== state.openToken || accountSync.stopped) return;
   state.lastTextAnchor = captureTextAnchor(stage, getReadingDocuments());

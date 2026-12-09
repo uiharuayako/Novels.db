@@ -1,6 +1,7 @@
 package dev.novelsdb.android;
 
 import java.net.URI;
+import java.util.Locale;
 
 final class Instance {
     final URI base;
@@ -22,6 +23,11 @@ final class Instance {
         return ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
             && uri.getHost() != null && uri.getRawUserInfo() == null
             && uri.getPort() != 0 && uri.getPort() <= 65535;
+    }
+
+    String libraryKey() {
+        return base.getScheme().toLowerCase(Locale.ROOT) + "://"
+            + base.getHost().toLowerCase(Locale.ROOT) + ":" + port(base) + base.getPath();
     }
 
     boolean sameOrigin(URI uri) {

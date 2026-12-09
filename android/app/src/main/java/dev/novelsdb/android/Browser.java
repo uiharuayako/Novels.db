@@ -8,6 +8,7 @@ import android.graphics.Paint;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Message;
+import android.os.SystemClock;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
 import android.webkit.SslErrorHandler;
@@ -19,14 +20,18 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-import org.json.JSONTokener;
 import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.net.URI;
+import java.util.function.BooleanSupplier;
 
 final class Browser extends WebView {
     interface Host {
         void readerChanged(String mode);
+        boolean openReaderLink(URI page);
+        void pageCommitted(String route, boolean signedIn);
         void download(URI url);
         void pickUpload(ValueCallback<Uri[]> callback, String[] accept);
         void message(String text);
@@ -37,6 +42,7 @@ final class Browser extends WebView {
     private final Host host;
     private final String controls;
     private boolean ink;
+    private int navigationVersion;
 
     Browser(MainActivity activity, Instance instance, String controls, Host host) {
         super(activity);
@@ -93,6 +99,33 @@ final class Browser extends WebView {
         });
     }
 
+    // Read one readiness marker on the app's pending reader page.
+    // No Java interface is exposed to the WebView or its document frames.
+    void awaitRenderedDocument(URI page, String document, BooleanSupplier pending, Runnable ready) {
+        if (!instance.route(page).equals("/reader")) return;
+        probeDocument(page.toString(), JSONObject.quote(document), pending, ready,
+            navigationVersion, SystemClock.uptimeMillis() + 60_000);
+    }
+
+    private void probeDocument(String page, String document, BooleanSupplier pending, Runnable ready,
+                               int navigation, long deadline) {
+        if (navigation != navigationVersion || !pending.getAsBoolean() || !page.equals(getUrl())) return;
+        evaluateJavascript("""
+            (() => {
+              const stage = document.getElementById('page-area');
+              if (stage?.querySelector(':scope > .reader-error')) return null;
+              return stage?.dataset.openedDocument ?? '';
+            })()
+            """, result -> {
+            if (navigation != navigationVersion || !pending.getAsBoolean() || !page.equals(getUrl())) return;
+            if (document.equals(result)) {
+                ready.run();
+            } else if ("\"\"".equals(result) && SystemClock.uptimeMillis() < deadline) {
+                postDelayed(() -> probeDocument(page, document, pending, ready, navigation, deadline), 250);
+            }
+        });
+    }
+
     private static URI parse(String value) {
         try {
             return value == null ? null : URI.create(value);
@@ -110,7 +143,7 @@ final class Browser extends WebView {
         host.download(url);
     }
 
-    private boolean navigate(Uri link, boolean newWindow) {
+    private boolean navigate(Uri link, boolean newWindow, boolean clicked) {
         URI url = parse(link.toString());
         if (url == null || !Instance.isWeb(url)) {
             host.message("无法在应用内打开此链接。");
@@ -131,6 +164,7 @@ final class Browser extends WebView {
             offerDownload(url.toString());
             return true;
         }
+        if (clicked && route.equals("/reader") && host.openReaderLink(url)) return true;
         if (newWindow) loadUrl(url.toString());
         return newWindow;
     }
@@ -139,13 +173,14 @@ final class Browser extends WebView {
         private boolean showedLogin;
 
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            if (request.isForMainFrame()) return navigate(request.getUrl(), false);
+            if (request.isForMainFrame()) return navigate(request.getUrl(), false, request.hasGesture() || request.isRedirect());
             String scheme = request.getUrl().getScheme();
             return !("https".equals(scheme) || "http".equals(scheme) || "about".equals(scheme)
                 || "blob".equals(scheme) || "data".equals(scheme));
         }
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+            navigationVersion++;
             host.readerChanged("");
         }
 
@@ -155,11 +190,11 @@ final class Browser extends WebView {
             boolean login = route.equals("/login");
             // Failed sign-ins stay on /login. Persist the server's cookie updates at the
             // main-page commit, before the user can switch to the offline shelf in this Activity.
-            if (route.equals("/logout") || (showedLogin && !route.isEmpty()
-                    && !login && !route.equals("/register"))) {
-                CookieManager.getInstance().flush();
-            }
+            boolean signedIn = showedLogin && !route.isEmpty()
+                && !login && !route.equals("/register") && !route.equals("/account/password");
+            if (route.equals("/logout") || signedIn) CookieManager.getInstance().flush();
             showedLogin = login;
+            if (!route.isEmpty()) host.pageCommitted(route, signedIn);
         }
 
         @Override public void onPageFinished(WebView view, String url) {
@@ -183,7 +218,7 @@ final class Browser extends WebView {
             popup.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView temporary, WebResourceRequest request) {
                     if (request.isForMainFrame()) {
-                        navigate(request.getUrl(), true);
+                        navigate(request.getUrl(), true, true);
                         view.post(temporary::destroy);
                     }
                     return true;
@@ -192,7 +227,7 @@ final class Browser extends WebView {
                 @Override public void onPageStarted(WebView temporary, String url, android.graphics.Bitmap icon) {
                     if ("about:blank".equals(url)) return;
                     temporary.stopLoading();
-                    navigate(Uri.parse(url), true);
+                    navigate(Uri.parse(url), true, true);
                     view.post(temporary::destroy);
                 }
             });
