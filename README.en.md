@@ -3,7 +3,12 @@
   <h1>Novels.db <sup>ND</sup></h1>
   <p><strong>A full-text search reader for very large novel libraries</strong></p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
-  <p><a href="#quick-start">Quick start</a> · <a href="docs/README.md">Documentation</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/uiharuayako/Novels.db/issues">Issues</a></p>
+  <p>
+    <a href="https://github.com/uiharuayako/Novels.db/releases/latest"><img alt="Download the Android APK" src="https://img.shields.io/github/v/release/uiharuayako/Novels.db?filter=android-v%2A&amp;style=flat-square&amp;label=Android%20APK&amp;logo=android&amp;logoColor=white&amp;color=315b46"></a>
+    <a href="https://github.com/uiharuayako/Novels.db/pkgs/container/novels.db"><img alt="GHCR container image" src="https://img.shields.io/badge/Docker-GHCR-315f82?style=flat-square&amp;logo=docker&amp;logoColor=white"></a>
+    <a href="https://github.com/uiharuayako/Novels.db/actions/workflows/container.yml"><img alt="Container build status" src="https://img.shields.io/github/actions/workflow/status/uiharuayako/Novels.db/container.yml?branch=master&amp;style=flat-square&amp;label=Container%20CI&amp;logo=githubactions&amp;logoColor=white"></a>
+  </p>
+  <p><a href="#quick-start">Deploy the server</a> · <a href="#android-app">Android app</a> · <a href="docs/README.md">Documentation</a> · <a href="#contributions-welcome">Contributing</a></p>
 </div>
 
 **Novels.db (ND)** is based primarily on **[recoll-webui](https://framagit.org/medoc92/recollwebui)**, with [Recoll](https://www.recoll.org/) providing indexing and search. Remember a line of dialogue but not the title? Search the text, open the matching novel, save it to your bookshelf and resume where you left off.
@@ -12,7 +17,20 @@ The project targets search and reading across very large novel libraries. Capaci
 
 ![Novels.db discovery page with full-text search, recent reading and novel recommendations](docs/images/discovery.png)
 
-The [Novels.db Android client](android/README.md) connects to an existing instance and supports downloads, offline text reading and an E Ink mode.
+## Android app
+
+Install the [signed APK](https://github.com/uiharuayako/Novels.db/releases/latest) on a phone, tablet or E Ink device running Android 8.0 or later. Open **Connect to an instance** (连接实例), enter the full URL of an existing Novels.db instance, such as `https://example.org/library/`, and sign in with your existing account.
+
+- **Read online.** Search the full library, open books, and use your bookshelf, history and shares. Online reading positions sync through your account.
+- **Take books offline.** Download the original file from the search results or reader. TXT and Markdown source files up to 32 MiB support in-app pagination and local progress. You can export other formats such as EPUB and PDF or open them in a compatible app.
+- **Use E Ink mode.** Enable high-contrast grayscale and instant page turns in Settings. Use the Previous and Next buttons or hardware keys mapped to Page Up and Page Down.
+
+<p align="center">
+  <img src="docs/images/android-search.png" width="248" alt="Full-text search in the Novels.db Android app">
+  <img src="docs/images/android-eink.png" width="248" alt="Offline reading with E Ink page controls in the Novels.db Android app">
+</p>
+
+Installation, format support and build instructions are in the [Android guide](android/README.md) (中文).
 
 ## From search to reading
 
@@ -44,7 +62,7 @@ These are real application pages using a disposable Recoll index, isolated accou
 ## How it works
 
 ```text
-Novel files → Recoll index → Novels.db → Search and reading in the browser
+Novel files → Recoll index → Novels.db → Browser / Android
                               └─ SQLite: accounts, bookshelf, history and progress
 ```
 
@@ -210,6 +228,7 @@ Keep the database in a private persistent directory outside source, static asset
 | Guide | Contents |
 | --- | --- |
 | [Documentation index](docs/README.md) | Deployment, reader development and maintainer references |
+| [Android guide](android/README.md) | Installation, offline formats, E Ink settings and builds (中文) |
 | [Operations guide](docs/operations.rst) | Full setup, configuration, format constraints, proxies and maintenance (中文) |
 | [Account and reading data](docs/accounts-and-history.md) | Registration, permissions, retention and recovery (中文) |
 | [systemd deployment](README-systemd.rst) | Service account, persistent storage and scheduled cleanup (English) |
@@ -235,7 +254,9 @@ Back up and stop workers before an upgrade. Registration is closed by default an
 
 ## Contributions welcome
 
-PRs, bug reports, documentation fixes, translations and reader improvements are welcome. You can participate in English or Chinese, including for your first contribution. Read [CONTRIBUTING.md](CONTRIBUTING.md), and discuss larger changes in an issue first.
+PRs, bug reports, documentation fixes, translations and reader improvements are welcome. You can participate in English or Chinese, including for your first contribution. Start with the [contribution guide](CONTRIBUTING.md) or discuss larger changes in [GitHub Issues](https://github.com/uiharuayako/Novels.db/issues).
+
+<a href="https://linux.do"><img alt="LINUX DO community" src="docs/images/linux-do-badge.svg"></a>
 
 ## Acknowledgments
 
