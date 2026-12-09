@@ -10,6 +10,8 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,6 +30,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -106,9 +109,9 @@ public final class MainActivity extends Activity implements Browser.Host {
         tabs = row();
         frame = new FrameLayout(this);
         footer = row();
-        root.addView(tabs);
         root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(footer);
+        root.addView(tabs);
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -133,10 +136,10 @@ public final class MainActivity extends Activity implements Browser.Host {
         return Math.round(size * getResources().getDisplayMetrics().density);
     }
 
-    private int paper() { return ink ? Color.WHITE : 0xFFFAFCFE; }
-    private int chrome() { return ink ? Color.WHITE : 0xFFEAF3FA; }
-    private int accent() { return ink ? Color.BLACK : 0xFF285B87; }
-    private int primaryText() { return ink ? Color.BLACK : 0xFF172C3B; }
+    private int paper() { return ink ? Color.WHITE : 0xFFF6F5F0; }
+    private int chrome() { return ink ? Color.WHITE : 0xFFFFFEFA; }
+    private int accent() { return ink ? Color.BLACK : 0xFF315B46; }
+    private int primaryText() { return ink ? Color.BLACK : 0xFF263B31; }
 
     AlertDialog.Builder dialog() {
         return ink ? new AlertDialog.Builder(this, R.style.InkDialog) : new AlertDialog.Builder(this);
@@ -151,30 +154,53 @@ public final class MainActivity extends Activity implements Browser.Host {
         return view;
     }
 
+    private GradientDrawable shape(int color, int radius, int border) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        if (border != 0) shape.setStroke(dp(1), border);
+        return shape;
+    }
+
+    private Drawable surface(int color, int radius, int border) {
+        return new RippleDrawable(ColorStateList.valueOf(ink ? 0x33000000 : 0x33315B46),
+            shape(color, radius, border), null);
+    }
+
     private Button button(String title, Runnable click) {
         Button button = new Button(this);
         button.setAllCaps(false);
         button.setText(title);
         button.setTextColor(new ColorStateList(new int[][] {
             new int[] {-android.R.attr.state_enabled}, new int[0]
-        }, new int[] {0xFF777777, primaryText()}));
+        }, new int[] {0xFF858B85, primaryText()}));
         button.setTextSize(14);
-        button.setPadding(dp(8), 0, dp(8), 0);
+        button.setPadding(dp(16), 0, dp(16), 0);
         button.setMinHeight(dp(48));
         button.setMinimumHeight(dp(48));
-        button.setBackgroundTintList(ColorStateList.valueOf(ink ? Color.WHITE : 0xFFD9E9F5));
-        if (ink) {
-            GradientDrawable outline = new GradientDrawable();
-            outline.setColor(Color.WHITE);
-            outline.setCornerRadius(dp(3));
-            outline.setStroke(dp(1), Color.BLACK);
-            button.setBackground(outline);
-            button.setBackgroundTintList(null);
-            button.setStateListAnimator(null);
-            button.setElevation(0);
-        }
+        button.setBackground(surface(ink ? Color.WHITE : 0xFFFFFEFA, 8,
+            ink ? Color.BLACK : 0xFFCFD8CA));
+        button.setStateListAnimator(null);
         button.setOnClickListener(view -> click.run());
         return button;
+    }
+
+    private Button navigation(String title, int icon, boolean selected, Runnable click) {
+        Button item = button(title, click);
+        item.setTextSize(12);
+        item.setTextColor(selected ? accent() : (ink ? Color.BLACK : 0xFF69766D));
+        item.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+        item.setPadding(dp(4), dp(6), dp(4), dp(6));
+        item.setMinHeight(dp(64));
+        item.setMinimumHeight(dp(64));
+        item.setBackground(surface(selected ? (ink ? 0xFFE2E2E2 : 0xFFEAF0E7) : chrome(), 12, 0));
+        Drawable glyph = getDrawable(icon).mutate();
+        glyph.setTint(selected ? accent() : (ink ? Color.BLACK : 0xFF69766D));
+        glyph.setBounds(0, 0, dp(22), dp(22));
+        item.setCompoundDrawables(null, glyph, null, null);
+        item.setCompoundDrawablePadding(dp(3));
+        item.setSelected(selected);
+        return item;
     }
 
     private LinearLayout row() {
@@ -201,18 +227,13 @@ public final class MainActivity extends Activity implements Browser.Host {
         getWindow().setStatusBarColor(chrome());
         getWindow().setNavigationBarColor(chrome());
         tabs.setBackgroundColor(chrome());
+        tabs.setPadding(dp(16), dp(6), dp(16), dp(6));
         footer.setBackgroundColor(chrome());
+        footer.setPadding(dp(12), dp(6), dp(12), dp(6));
         tabs.removeAllViews();
-        Button online = button("在线实例", this::showOnline);
-        Button shelf = button("离线书库", this::showShelf);
-        Button selected = screen == Screen.ONLINE ? online : shelf;
-        selected.setSelected(true);
-        selected.setTypeface(null, Typeface.BOLD);
-        if (ink) ((GradientDrawable) selected.getBackground()).setColor(0xFFE2E2E2);
-        else selected.setBackgroundTintList(ColorStateList.valueOf(0xFFBDDCF0));
-        place(tabs, online, 1);
-        place(tabs, shelf, 1);
-        place(tabs, button("设置", this::settings), 0.75f);
+        place(tabs, navigation("在线", R.drawable.ic_online, screen == Screen.ONLINE, this::showOnline), 1);
+        place(tabs, navigation("离线书库", R.drawable.ic_shelf, screen != Screen.ONLINE, this::showShelf), 1);
+        place(tabs, navigation("设置", R.drawable.ic_settings, false, this::settings), 1);
         drawFooter();
     }
 
@@ -271,15 +292,38 @@ public final class MainActivity extends Activity implements Browser.Host {
         if (instance == null) {
             LinearLayout welcome = column();
             welcome.setGravity(Gravity.CENTER);
-            welcome.setPadding(dp(28), dp(20), dp(28), dp(20));
-            TextView title = label("Novels.db", 30);
+            welcome.setPadding(dp(32), dp(24), dp(32), dp(24));
+            ImageView mark = new ImageView(this);
+            mark.setImageResource(R.drawable.ic_novels);
+            mark.setContentDescription(null);
+            LinearLayout.LayoutParams markSize = new LinearLayout.LayoutParams(dp(72), dp(72));
+            markSize.bottomMargin = dp(24);
+            welcome.addView(mark, markSize);
+            TextView eyebrow = label("YOUR PERSONAL LIBRARY", 11);
+            eyebrow.setTextColor(ink ? Color.BLACK : 0xFF69766D);
+            eyebrow.setLetterSpacing(0.12f);
+            eyebrow.setGravity(Gravity.CENTER);
+            welcome.addView(eyebrow);
+            TextView title = label("Novels.db", 32);
+            title.setGravity(Gravity.CENTER);
             title.setTypeface(null, Typeface.BOLD);
+            title.setPadding(0, dp(8), 0, 0);
             welcome.addView(title);
-            TextView help = label("连接你的实例，搜索和阅读小说。", 16);
-            help.setPadding(0, dp(12), 0, dp(16));
+            TextView help = label("连接你的私人书库，随时搜索与阅读。", 15);
+            help.setGravity(Gravity.CENTER);
+            help.setTextColor(ink ? Color.BLACK : 0xFF69766D);
+            help.setPadding(0, dp(12), 0, dp(28));
             welcome.addView(help);
-            welcome.addView(button("连接实例", this::settings));
-            show(Screen.ONLINE, welcome);
+            Button connect = button("连接实例", this::settings);
+            connect.setTextColor(Color.WHITE);
+            connect.setTypeface(null, Typeface.BOLD);
+            connect.setBackground(surface(ink ? Color.BLACK : accent(), 8, 0));
+            connect.setMinHeight(dp(52));
+            welcome.addView(connect, new LinearLayout.LayoutParams(dp(200), -2));
+            ScrollView welcomeScroll = new ScrollView(this);
+            welcomeScroll.setFillViewport(true);
+            welcomeScroll.addView(welcome);
+            show(Screen.ONLINE, welcomeScroll);
             return;
         }
         boolean created = browser == null;
@@ -376,27 +420,69 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void showShelf() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         LinearLayout list = column();
-        list.setPadding(dp(16), dp(16), dp(16), dp(16));
-        TextView title = label("离线书库", 24);
+        list.setPadding(dp(24), dp(32), dp(24), dp(32));
+        list.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int inset = Math.max(dp(24), (right - left - dp(640)) / 2);
+            if (view.getPaddingLeft() != inset) view.setPadding(inset, dp(32), inset, dp(32));
+        });
+        TextView eyebrow = label("YOUR LIBRARY", 11);
+        eyebrow.setLetterSpacing(0.1f);
+        eyebrow.setTextColor(ink ? Color.BLACK : 0xFF69766D);
+        list.addView(eyebrow);
+        TextView title = label("离线书库", 28);
         title.setTypeface(null, Typeface.BOLD);
+        title.setPadding(0, dp(6), 0, 0);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         list.addView(title);
         try {
             List<Library.Book> books = library.list();
+            TextView description = label(books.isEmpty() ? "将喜欢的书保存下来，随时阅读。" : "已下载 " + books.size() + " 本 · 保存在此设备", 14);
+            description.setTextColor(ink ? Color.BLACK : 0xFF69766D);
+            description.setPadding(0, dp(8), 0, dp(24));
+            list.addView(description);
             if (books.isEmpty()) {
-                TextView empty = label("暂无下载。打开在线书籍后选择「下载原件」。", 16);
-                empty.setPadding(0, dp(12), 0, 0);
+                LinearLayout empty = column();
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(dp(24), dp(32), dp(24), dp(32));
+                empty.setBackground(shape(ink ? Color.WHITE : 0xFFEEEFE6, 12, ink ? Color.BLACK : 0xFFDFE3D7));
+                ImageView icon = new ImageView(this);
+                icon.setImageResource(R.drawable.ic_shelf);
+                icon.setColorFilter(accent());
+                empty.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
+                TextView emptyTitle = label("书库还是空的", 18);
+                emptyTitle.setTypeface(null, Typeface.BOLD);
+                emptyTitle.setGravity(Gravity.CENTER);
+                emptyTitle.setPadding(0, dp(16), 0, dp(8));
+                empty.addView(emptyTitle);
+                TextView hint = label("打开在线书籍后，选择「下载原件」即可在这里阅读。", 14);
+                hint.setTextColor(ink ? Color.BLACK : 0xFF69766D);
+                hint.setGravity(Gravity.CENTER);
+                empty.addView(hint);
+                Button online = button("前往在线实例", this::showOnline);
+                LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
+                action.topMargin = dp(20);
+                empty.addView(online, action);
                 list.addView(empty);
             }
             for (Library.Book book : books) {
                 LinearLayout item = row();
-                item.setPadding(0, dp(6), 0, dp(6));
-                place(item, button(book.name, () -> openOffline(book)), 3);
+                item.setPadding(dp(16), dp(12), dp(12), dp(12));
+                item.setBackground(shape(ink ? Color.WHITE : 0xFFFFFEFA, 12, ink ? Color.BLACK : 0xFFDFE3D9));
+                Button open = button(book.name, () -> openOffline(book));
+                open.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                open.setMaxLines(2);
+                open.setEllipsize(TextUtils.TruncateAt.END);
+                open.setBackground(surface(ink ? Color.WHITE : 0xFFFFFEFA, 8, 0));
+                open.setContentDescription("打开 " + book.name);
+                place(item, open, 1);
                 Button menu = button("管理", () -> bookActions(book));
                 menu.setContentDescription("管理 " + book.name);
-                place(item, menu, 1);
-                list.addView(item);
+                item.addView(menu, new LinearLayout.LayoutParams(-2, -2));
+                LinearLayout.LayoutParams card = new LinearLayout.LayoutParams(-1, -2);
+                card.bottomMargin = dp(12);
+                list.addView(item, card);
             }
         } catch (IOException error) {
             list.addView(label("无法读取下载书目。", 16));
