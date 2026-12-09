@@ -64,7 +64,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private String controls;
     private boolean ink;
     private boolean volumePageKeys;
-    private boolean immersiveReading;
+    private boolean readingLayout;
     private boolean downloading;
     private boolean switchingInstance;
     private enum Screen { DISCOVER, FILES, SHELF, HISTORY, MORE, ANALYSIS, WEB, TEXT }
@@ -400,27 +400,26 @@ public final class MainActivity extends Activity implements Browser.Host {
         return !settingsOpen && (screen == Screen.TEXT || (screen == Screen.WEB && browser != null && !readerMode.isEmpty()));
     }
 
-    private void updateReadingFullscreen() {
+    private void updateReadingSystemBars() {
         boolean readingNow = isReading();
-        if (readingNow == immersiveReading) return;
-        immersiveReading = readingNow;
+        if (readingNow == readingLayout) return;
+        readingLayout = readingNow;
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
                 controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                if (readingNow) controller.hide(WindowInsets.Type.systemBars());
-                else controller.show(WindowInsets.Type.systemBars());
+                if (readingNow) controller.hide(WindowInsets.Type.navigationBars());
+                else controller.show(WindowInsets.Type.navigationBars());
             }
         } else {
             int appearance = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            if (readingNow) appearance |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            if (readingNow) appearance |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
             getWindow().getDecorView().setSystemUiVisibility(appearance);
         }
     }
 
     private void publish() {
-        updateReadingFullscreen();
+        updateReadingSystemBars();
         root.setBackgroundColor(paper());
         getWindow().setStatusBarColor(chrome());
         getWindow().setNavigationBarColor(chrome());
@@ -851,7 +850,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         textPage.setFocusableInTouchMode(true);
         textPage.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
         textPage.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
-        textPage.setPadding(dp(18), dp(6), dp(18), dp(6));
+        textPage.setPadding(dp(18), dp(12), dp(18), dp(6));
         openBook = book;
         resumeOffset = prefs.getInt("position:" + book.id, 0);
         show(Screen.TEXT, textPage);
