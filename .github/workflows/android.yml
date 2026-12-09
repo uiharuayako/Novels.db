@@ -30,7 +30,9 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-37.0 build-tools;36.0.0'
       - name: Build release APK and run lint
         working-directory: android
         run: ./gradlew --no-daemon lintDebug assembleRelease
@@ -44,7 +46,7 @@ jobs:
         run: |
           : "${KEYSTORE_BASE64:?Android release keystore secret is required}"
           : "${KEYSTORE_PASSWORD:?Android release keystore password is required}"
-          sdk_tools="$ANDROID_HOME/build-tools/36.0.0"
+          sdk_tools="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK directory is required}}/build-tools/36.0.0"
           unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
           version=$("$sdk_tools/aapt" dump badging "$unsigned" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
