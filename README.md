@@ -21,9 +21,9 @@
 
 在 Android 8.0 或更高版本的手机、平板和墨水屏设备上安装 [正式签名 APK](https://github.com/uiharuayako/Novels.db/releases/latest)。打开「连接实例」，填入现有 Novels.db 的完整地址，例如 `https://example.org/library/`，再用原账号登录。
 
-- **在线阅读**　全文搜索、书架、历史、分享与在线阅读使用同一实例，在线阅读位置按账号同步。
-- **离线书库**　在搜索结果或阅读页下载原件。TXT 和 Markdown 原文可在 App 内分页续读，单文件上限 32 MiB。EPUB、PDF 等原件可另存，或交给设备上的兼容阅读器。
-- **墨水屏模式**　在「设置」启用高对比灰阶和即时翻页。阅读时可点上一页或下一页，也可用映射为 Page Up / Page Down 的设备按键。
+- **发现与文件**　原生「发现」搜索需要服务端 0.2.0 或更新版本。「网页发现」提供实例的推荐与筛选，也可连接旧版服务端。
+- **下载入架**　在「发现」或「文件」点开支持的小说，App 先保存原件到本机书架再打开。TXT 和 Markdown 原文支持本机分页续读，单文件上限 32 MiB。「历史」与「更多 → 阅读分析」记录此设备的阅读活动。
+- **墨水屏模式**　在「更多 → 设置」启用高对比灰阶和即时翻页。阅读时可点上一页或下一页，也可用映射为 Page Up / Page Down 的设备按键。
 
 <p align="center">
   <img src="docs/images/android-search.png" width="248" alt="Novels.db Android 在线全文搜索">
