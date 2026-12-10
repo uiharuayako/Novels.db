@@ -1710,7 +1710,7 @@ def run_recoll_search(q, config, path):
                 if highlighter:
                     snippet = query.makedocabstract(doc, methods=highlighter)
                 else:
-                    snippet = query.makedocabstract(doc)
+                    snippet = html_escape(query.makedocabstract(doc) or '')
                 if not snippet:
                     try:
                         snippet = html_escape(doc['abstract'] or '')
