@@ -20,6 +20,7 @@ def test_browser_lookup_upload_and_read(site, browser, live_origin, width, tmp_p
     page.context.add_cookies([dict(name=cookie.name, value=cookie.value, url=base + '/')
                               for cookie in client.cookiejar])
     page.goto(base + '/')
+    page.get_by_label('站点导航', exact=True).click()
     page.get_by_role('link', name='词库速查', exact=True).click()
     response = page.request.get(base + '/character-lookup/example')
     page.get_by_text('上传 JSON 词库', exact=True).click()
