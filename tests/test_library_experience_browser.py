@@ -1,4 +1,5 @@
 """Account-backed bookshelf controls work at a WSGI mount and on touch screens."""
+from mimetypes import guess_type
 from pathlib import Path
 import os
 import shutil
@@ -45,7 +46,7 @@ def route_client(page, client):
         if path.startswith('/static/'):
             source = ROOT / path.lstrip('/')
             if source.is_file():
-                mime = 'text/css' if source.suffix == '.css' else 'text/javascript' if source.suffix == '.js' else 'application/octet-stream'
+                mime = guess_type(source)[0] or 'application/octet-stream'
                 return route.fulfill(content_type=mime, body=source.read_bytes())
             return route.fulfill(status=404, body='')
         result = client.get(path + ('?' + parsed.query if parsed.query else ''), expect_errors=True)
@@ -128,25 +129,65 @@ def test_bookshelf_remains_usable_without_javascript(shelf_client):
         assert not page.locator('.library-toolbar').is_visible()
         assert not page.locator('#library-no-results').is_visible()
         assert page.get_by_role('link', name='继续阅读').count() == 3
+        navigation = page.get_by_role('navigation', name='主要导航')
+        toggle = page.get_by_label('站点导航', exact=True)
+        assert not navigation.is_visible()
+        toggle.click()
+        assert navigation.get_by_role('link', name='历史记录').get_attribute('href') == PREFIX + '/history'
+        toggle.click()
+        assert not navigation.is_visible()
         browser.close()
 
 
-def test_navigation_fits_long_account_names_at_intermediate_widths(shelf_client):
+def test_sidebar_layout_and_dismissal(shelf_client):
     chromium = os.environ.get('RECOLL_TEST_CHROMIUM') or shutil.which('chromium')
     if not chromium:
         pytest.skip('Chromium is required')
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=chromium, args=['--no-sandbox'])
-        page = browser.new_page()
+        page = browser.new_page(viewport={'width': 1280, 'height': 900})
         route_client(page, shelf_client)
         page.goto('http://recoll.test' + PREFIX + '/bookshelf')
+        toggle = page.get_by_label('站点导航', exact=True)
+        sidebar = page.locator('.app-sidebar-disclosure')
+        navigation = page.get_by_role('navigation', name='主要导航')
+        main = page.locator('main')
+        assert not navigation.is_visible()
+        closed_x = main.bounding_box()['x']
+        toggle.press('Enter')
+        assert navigation.locator('[aria-current=page]').text_content() == '我的书架'
+        assert main.bounding_box()['x'] > closed_x
         page.locator('.app-user-name').evaluate("node => node.textContent = '我的读书账号名称很长'")
-        for width in (601, 640, 700, 768, 1024):
+        for width in (320, 601, 960, 961, 1024):
             page.set_viewport_size({'width': width, 'height': 900})
             for selector in ('.app-brand', '.account-nav', '.app-user-menu'):
                 box = page.locator(selector).bounding_box()
                 assert box['x'] >= 0 and box['x'] + box['width'] <= width, (width, selector, box)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        screenshots = ROOT / '.tmp/ux-previews'
+        screenshots.mkdir(parents=True, exist_ok=True)
         for width in (1280, 390):
             page.set_viewport_size({'width': width, 'height': 900})
-            page.screenshot(path=str(ROOT / f'.tmp/ux-previews/library-{width}.png'), full_page=True)
+            page.screenshot(path=str(screenshots / f'sidebar-{width}.png'))
+        mobile_x = main.bounding_box()['x']
+        page.mouse.click(370, 200)
+        assert not navigation.is_visible()
+        assert main.bounding_box()['x'] == mobile_x
+        assert toggle.evaluate('node => document.activeElement === node')
+        toggle.press('Space')
+        account = page.locator('.app-user-menu > summary')
+        account.click()
+        assert page.get_by_role('link', name='账号与阅读偏好').is_visible()
+        page.keyboard.press('Escape')
+        assert not page.get_by_role('link', name='账号与阅读偏好').is_visible()
+        assert sidebar.evaluate('node => node.open')
+        page.keyboard.press('Escape')
+        assert not navigation.is_visible()
+        assert toggle.evaluate('node => document.activeElement === node')
+        toggle.click()
+        navigation.get_by_role('link', name='历史记录').click()
+        page.wait_for_url('**/library/history')
+        assert not navigation.is_visible()
+        toggle.click()
+        assert navigation.locator('[aria-current=page]').text_content() == '历史记录'
         browser.close()

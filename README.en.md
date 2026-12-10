@@ -76,7 +76,7 @@ HTML, HTM, XHTML and Markdown files of 2 MiB or larger are split into cached sec
 
 **Docker Compose is recommended for production; NAS deployments can use Dockge.** The host needs Docker Engine, Compose and existing Recoll configuration, index and source documents. Host Python is not required. Native Python instructions are in [Developer setup](#developer-setup-native-python) below.
 
-The container reads an **existing index: do not rebuild it to deploy the WebUI**. It never runs `recollindex`. The image uses Debian's Recoll and system Python, with the existing `requirements.txt` installed in a `--system-site-packages` virtual environment. It includes `7z` for CHM and LibreOffice Writer for Word previews. The default numeric identity is `1000:1000`; choose a nonzero UID/GID with read access to mounted files.
+The container uses an existing index and supports optional incremental refresh from the web interface. The image uses Debian's Recoll and system Python, with the existing `requirements.txt` installed in a `--system-site-packages` virtual environment. It includes `7z` for CHM and LibreOffice Writer for Word previews. The default numeric identity is `1000:1000`. Choose a nonzero UID/GID with read access to mounted files.
 
 ### 1. Prepare Docker / Dockge directories and configuration
 
@@ -90,7 +90,7 @@ cd "$STACK"
 
 Copy only **`recoll.conf`** from the source to `$STACK/recoll-config/`. If the deployment actually uses custom `fields`, `mimemap`, `mimeconf` or other configuration files, copy those files too. **Do not copy the whole Recoll configuration directory**: its index, `aspdict`, logs and backups are unnecessary. Mount the existing index directly. Other custom files referenced by the configuration must also be readable inside the container.
 
-Configuration, source documents and the index are read-only mounts. SQLite, its `.secret`, `.registration.json` and lock files live together in a separate persistent **local filesystem directory, outside SMB/NFS storage**. The root filesystem is read-only; conversion caches use `/tmp`.
+The configuration and index mounts are read-only by default. The source documents and container root filesystem are read-only, and conversion caches use `/tmp`. SQLite, its `.secret`, `.registration.json` and lock files live together in a separate persistent **local filesystem directory, outside SMB/NFS storage**.
 
 The following defaults use the existing smaller library. Keep the original VM absolute paths inside the container and adjust only NAS mount sources. Library identity includes the Recoll configuration directory, and document identities and progress depend on original paths:
 
@@ -143,6 +143,12 @@ docker compose up -d
 ```
 
 Initialization prompts for a 15–128 character password. On first login, change it and sign in again. Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/). Use a host reverse proxy or SSH tunnel for remote access, or set `RECOLL_WEBUI_BIND` to the host's LAN address for direct LAN access. For an HTTPS reverse proxy, set `RECOLL_WEBUI_TRUSTED_PROXIES` to the actual proxy addresses and `RECOLL_WEBUI_PROXY_SCHEME=https`. To upgrade, back up first, then run `docker compose stop webui`, `docker compose pull` and `docker compose up -d`. Recreating a container preserves the host's `state` directory.
+
+### Refresh Recoll from the web interface
+
+Use the updated `compose.yaml`, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in the stack's `.env`, and run `docker compose up -d`. The container UID/GID needs write access to the Recoll configuration directory and the existing index. Recoll writes its lock and run status in the configuration directory.
+
+As an administrator, open **Recoll 索引 → 增量刷新索引** from the account menu. The background pass scans the primary library's `topdirs`, processes new, changed and moved files, reuses entries for unchanged files, and purges stale paths according to the Recoll configuration. If `idxnoautopurge` is enabled, disable it to purge old paths during refresh. The page shows the outcome.
 
 ### Migration, backup and restore
 

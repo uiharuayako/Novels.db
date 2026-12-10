@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 from types import SimpleNamespace
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 import uuid
 
@@ -181,6 +182,59 @@ def progress_body(client, book, revision=0, sequence=1, writer='reader-one', val
             'revision': revision, 'writer_id': writer, 'writer_seq': sequence,
             'epoch': identity(client)['settings']['progress_epoch'],
             'content_version': book['contentVersion'], 'progress': value}
+
+
+def test_admin_incremental_index_refresh_updates_moved_paths(tmp_path, monkeypatch):
+    recoll = pytest.importorskip('recoll.recoll', reason='system Recoll Python bindings are required')
+    if not shutil.which('recollindex'):
+        pytest.skip('recollindex is required for the real-index integration tests')
+
+    books, config, index = (tmp_path / name for name in ('books', 'conf', 'index'))
+    books.mkdir()
+    config.mkdir()
+    (books / 'moved.txt').write_text('movetokensample', encoding='utf-8')
+    (books / 'stable.txt').write_text('stabletokensample', encoding='utf-8')
+    (books / 'deleted.txt').write_text('deletedtokensample', encoding='utf-8')
+    (config / 'recoll.conf').write_text(f'topdirs = {books}\ndbdir = {index}\n', encoding='utf-8')
+    subprocess.run(['recollindex', '-c', str(config)], check=True, capture_output=True, timeout=45)
+
+    with contextmanager(_site)(tmp_path, monkeypatch, SimpleNamespace(books=books, index=index)) as site:
+        def indexed_paths(query):
+            cursor = recoll.connect(str(site.config)).query()
+            count = cursor.execute(query)
+            return [doc.url for doc in cursor.fetchmany(count)] if count else []
+
+        path = '/admin/index'
+        TestApp(site.app).post(path, status=401)
+        member = client_for(site, 'bob')
+        assert path not in member.get('/').text
+        member.get(path, status=403)
+        post_form(member, path, status=403)
+
+        admin = client_for(site, prefix='/library')
+        assert '/library/admin/index' in admin.get('/').text
+        admin.post(path, status=403)
+        assert indexed_paths('movetokensample') == [(books / 'moved.txt').as_uri()]
+
+        small = books / 'Small'
+        small.mkdir()
+        (books / 'moved.txt').rename(small / 'moved.txt')
+        (books / 'deleted.txt').unlink()
+        (small / 'new.txt').write_text('newtokensample', encoding='utf-8')
+
+        page = admin.get(path)
+        assert '增量刷新索引' in page.text
+        response = next(form for form in page.forms.values() if form.action == '/library' + path).submit(status=303)
+        assert urlsplit(response.location).path == '/library' + path
+        deadline = time.monotonic() + 10
+        while '正在增量刷新' in (page := admin.get(path)).text and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert '增量刷新已完成' in page.text
+        assert indexed_paths('movetokensample') == [(small / 'moved.txt').as_uri()]
+        assert indexed_paths('newtokensample') == [(small / 'new.txt').as_uri()]
+        assert indexed_paths('stabletokensample') == [(books / 'stable.txt').as_uri()]
+        assert not indexed_paths('deletedtokensample')
+        assert len(admin.get('/api/search', {'query': 'movetokensample'}).json['items']) == 1
 
 
 def test_native_search_auth_paging_and_stable_document_identity(site):

@@ -8,15 +8,37 @@
   const skip = document.querySelector('.app-skip-link');
   if (skip && main) skip.href = '#' + main.id;
   const query = document.getElementById('library-query');
+  const sidebar = document.querySelector('.app-sidebar-disclosure');
+  const sidebarToggle = sidebar?.querySelector('summary');
+  const sidebarOverlay = matchMedia('(max-width: 960px)');
+  const closeSidebar = restore => {
+    sidebar.open = false;
+    if (restore) sidebarToggle.focus();
+  };
   const menuSelectors = '.app-user-menu[open], .app-result-more[open], .app-export[open], .app-search-help[open]';
   const closeMenus = (except, restore) => document.querySelectorAll(menuSelectors).forEach(menu => {
     if (menu.contains(except)) return;
     menu.open = false;
     if (restore) menu.querySelector('summary')?.focus();
   });
-  document.addEventListener('click', event => closeMenus(event.target, false));
+  document.addEventListener('click', event => {
+    closeMenus(event.target, false);
+    if (sidebar?.open && sidebarOverlay.matches && !sidebar.contains(event.target)) closeSidebar(true);
+  });
+  document.addEventListener('focusin', event => {
+    if (sidebar?.open && sidebarOverlay.matches && !sidebar.contains(event.target)) {
+      closeMenus(event.target, false);
+      closeSidebar(false);
+    }
+  });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') closeMenus(null, true);
+    if (event.key === 'Escape') {
+      const openMenu = document.querySelector(menuSelectors);
+      closeMenus(null, true);
+      if (!openMenu && sidebar?.open && !event.defaultPrevented && !event.target.closest('dialog[open]')) {
+        closeSidebar(sidebar.contains(event.target) || sidebarOverlay.matches);
+      }
+    }
     if (reader || !query || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest('input, textarea, select, button, summary, [contenteditable="true"], [role="textbox"], dialog')) return;
     if (event.key === '/') {

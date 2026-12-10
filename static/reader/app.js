@@ -2020,6 +2020,24 @@ const turnPage = async (direction) => {
   }
 };
 
+const turnAndroidPage = (event, direction) => {
+  if (!window.novelsAndroid?.animatePagedSwipe) return turnPage(direction);
+  const rendition = state.rendition;
+  const { chapterDocIndex, page } = rendition?.getPosition?.() || {};
+  // Saved progress can lag when two swipes advance the live column in quick succession.
+  const currentPage = rendition?.getProgress?.()?.currentPage;
+  return window.novelsAndroid.animatePagedSwipe(event, direction, async () => {
+    await turnPage(direction);
+    if (rendition !== state.rendition) return false;
+    const position = rendition?.getPosition?.();
+    if (position && position.chapterDocIndex !== chapterDocIndex) return true;
+    const nextPage = rendition?.getProgress?.()?.currentPage;
+    return Number.isFinite(currentPage) && Number.isFinite(nextPage)
+      ? nextPage !== currentPage
+      : !!position && position.page !== page;
+  });
+};
+
 const scrollReadingViewport = (direction) => {
   if (isPagedReaderMode(state.readerMode) || !stage) return;
   const amount = Math.max(120, stage.clientHeight - 72) * direction;
@@ -2073,9 +2091,10 @@ const bindTouchNavigationTarget = (target, widthProvider) => {
       return;
     }
     const touch = event.touches[0];
+    const android = isAndroidReader();
     touchState = {
-      x: touch.clientX,
-      y: touch.clientY,
+      x: android ? touch.screenX : touch.clientX,
+      y: android ? touch.screenY : touch.clientY,
       time: Date.now(),
       interactive: isInteractiveTouchTarget(event.target),
     };
@@ -2088,15 +2107,16 @@ const bindTouchNavigationTarget = (target, widthProvider) => {
     }
     const touch = event.changedTouches[0];
     const width = Math.max(1, widthProvider());
-    const dx = touch.clientX - touchState.x;
-    const dy = touch.clientY - touchState.y;
+    const android = isAndroidReader();
+    const dx = (android ? touch.screenX : touch.clientX) - touchState.x;
+    const dy = (android ? touch.screenY : touch.clientY) - touchState.y;
     const duration = Date.now() - touchState.time;
     const absDx = Math.abs(dx);
     const absDy = Math.abs(dy);
     const swipeThreshold = Math.max(48, width * 0.12);
     const canPage = isPagedReaderMode(state.readerMode);
 
-    if (isAndroidReader()) {
+    if (android) {
       const doc = target.ownerDocument || target;
       const hasSelection = doc.getSelection()?.isCollapsed === false;
       const canTurn = !touchState.interactive && !hasSelection && shouldHandleStageKey(event);
@@ -2113,7 +2133,8 @@ const bindTouchNavigationTarget = (target, widthProvider) => {
       }
       if (state.isOpening || !state.current) return;
       const direction = (horizontalSwipe ? dx > 0 : x < 0.25) ? -1 : 1;
-      if (canPage) void turnPage(direction);
+      if (canPage && horizontalSwipe) void turnAndroidPage(event, direction);
+      else if (canPage) void turnPage(direction);
       else scrollReadingViewport(direction);
       return;
     }
@@ -2165,6 +2186,7 @@ const bindIframeInteractions = (doc, handleKeydown) => {
 
 const bindStageNavigation = () => {
   bindTouchNavigationTarget(stage, () => stage ? stage.clientWidth : window.innerWidth);
+  stage?.setAttribute('data-android-swipe-preview', '');
   if (stage && !stage.__recollGenericScrollBound) {
     stage.addEventListener('scroll', () => {
       const rendition = state.rendition;

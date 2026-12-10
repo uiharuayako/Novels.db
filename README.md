@@ -77,7 +77,7 @@
 
 **生产部署推荐 Docker Compose，NAS 可通过 Dockge 管理。** 宿主机需要 Docker Engine、Compose 和已有 Recoll 配置、索引与原文档；无需安装宿主机 Python。原生 Python 步骤见后面的[开发者运行](#开发者运行原生-python)。
 
-容器连接**已有索引，不要为部署 WebUI 重建索引**；容器也不会运行 `recollindex`。镜像使用 Debian 发行版的 Recoll 与系统 Python，以 `--system-site-packages` 虚拟环境安装现有 `requirements.txt`，包含 CHM 所需的 `7z` 和 Word 预览所需的 LibreOffice Writer。默认身份为数值 `1000:1000`；可调整 UID/GID，但 UID 必须非零且能读取挂载文件。
+容器连接已有索引，可按下面的说明开放网页端增量刷新。镜像使用 Debian 发行版的 Recoll 与系统 Python，以 `--system-site-packages` 虚拟环境安装现有 `requirements.txt`，包含 CHM 所需的 `7z` 和 Word 预览所需的 LibreOffice Writer。默认身份为数值 `1000:1000`；可调整 UID/GID，但 UID 必须非零且能读取挂载文件。
 
 ### 1. 准备 Docker / Dockge 目录与配置
 
@@ -91,7 +91,7 @@ cd "$STACK"
 
 只将源端的 **`recoll.conf`** 复制到 `$STACK/recoll-config/`；如实际使用了自定义 `fields`、`mimemap`、`mimeconf` 等配置，也只复制这些文件。**不要拷贝整个 Recoll 配置目录**，不需要其中的索引、`aspdict`、日志或备份。索引直接挂载现有目录，配置中引用的其他自定义文件也须在容器内可读。
 
-配置、原文档、索引都只读挂载；SQLite、`.secret`、`.registration.json` 及锁文件单独保存在宿主机本地持久目录，**不要放在 SMB/NFS 文库中**。根文件系统只读，转换缓存写入 `/tmp`。
+配置和索引默认只读挂载。原文档和容器根文件系统只读，转换缓存写入 `/tmp`。SQLite、`.secret`、`.registration.json` 及锁文件单独保存在宿主机本地持久目录，**不要放在 SMB/NFS 文库中**。
 
 下面以现有小库为默认示例。容器内保留原 VM 绝对路径，NAS 只调整挂载源。文库身份包含 Recoll 配置目录，文件身份和阅读进度依赖原绝对路径：
 
@@ -144,6 +144,12 @@ docker compose up -d
 ```
 
 初始化要求输入 15–128 个字符的密码，首次登录后须改密并重新登录。打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)。远程访问可通过宿主机反向代理或 SSH 隧道；直接提供局域网访问时将 `RECOLL_WEBUI_BIND` 改为部署主机地址。HTTPS 反向代理使用 `RECOLL_WEBUI_TRUSTED_PROXIES`、`RECOLL_WEBUI_PROXY_SCHEME=https`，只信任实际代理地址。升级时先备份，然后 `docker compose stop webui`、`docker compose pull`、`docker compose up -d`；重建容器会保留宿主机 `state`。
+
+### 从网页增量刷新 Recoll
+
+使用新版 `compose.yaml`，在 stack 的 `.env` 中设置 `RECOLL_INDEX_MOUNTS_READ_ONLY=false`，再执行 `docker compose up -d`。容器的 UID/GID 需要能写入 Recoll 配置目录及已有索引。Recoll 会在配置目录写入锁和运行状态。
+
+管理员从左下角账号菜单进入 **Recoll 索引 → 增量刷新索引**。任务在后台扫描主文库的 `topdirs`，处理新增、修改和移动后的文件，复用未改动文件的索引，并按 Recoll 配置清理失效路径。若启用了 `idxnoautopurge`，需关闭它才能在刷新时清理旧路径。页面会显示运行结果。
 
 ### 迁移、备份与恢复
 

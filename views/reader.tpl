@@ -1,4 +1,4 @@
-%include("header", title=" Reader", shared=get('shared', False))
+%include("header", title=" Reader", reader=True)
 <link rel="stylesheet" href="{{app_url('/static/reader/reader-ui.css')}}?v=reader-ui-6">
 <div id="reader-app" class="reader-shell" data-mode="{{mode}}" data-query="{{query_string}}" data-theme="sepia">
   <header class="reader-toolbar" id="reader-toolbar" aria-label="阅读工具栏">

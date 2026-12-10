@@ -22,7 +22,7 @@ services:
       - type: bind
         source: ${RECOLL_CONFIG_SOURCE:-/home/uiharu/.recoll-novel}
         target: /home/uiharu/.recoll-novel
-        read_only: true
+        read_only: ${RECOLL_INDEX_MOUNTS_READ_ONLY:-true}
         bind:
           create_host_path: false
       - type: bind
@@ -34,7 +34,7 @@ services:
       - type: bind
         source: ${RECOLL_INDEX_SOURCE:-/mnt/share/migusuper/fastFolder/re_index}
         target: /mnt/share/migusuper/fastFolder/re_index
-        read_only: true
+        read_only: ${RECOLL_INDEX_MOUNTS_READ_ONLY:-true}
         bind:
           create_host_path: false
       - type: bind

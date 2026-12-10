@@ -521,6 +521,28 @@ def install(app, store, callbacks=None):
                       registration=store.registration_settings(),
                       registration_saved=bottle.request.query.get('registration_saved') == '1')
 
+    if 'index_refresh' in callbacks:
+        from index_refresh import RefreshUnavailable
+
+        @app.get('/admin/index')
+        @guarded
+        def index_page():
+            admin_user()
+            refresh = callbacks['index_refresh']()
+            return render('account_index', status=refresh.status(), unavailable=refresh.unavailable())
+
+        @app.post('/admin/index')
+        @guarded
+        def index_submit():
+            admin_user()
+            refresh = callbacks['index_refresh']()
+            try:
+                refresh.start()
+            except RefreshUnavailable as error:
+                bottle.response.status = 503
+                return render('account_index', status=refresh.status(), unavailable=str(error))
+            bottle.redirect(app_url('/admin/index'), 303)
+
     @app.get('/admin/users/<target_id>/activity')
     @guarded
     def admin_activity(target_id):

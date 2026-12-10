@@ -33,7 +33,7 @@ def add_file(site, client, relative):
     return site.store.get_document(document_id)
 
 
-def test_rolling_windows_aggregate_every_descendant_before_limiting(site, monkeypatch):
+def test_rolling_windows_count_only_direct_non_root_folders_before_limiting(site, monkeypatch):
     nested = site.books / 'series'
     nested.mkdir()
     (site.config / 'recoll.conf').write_text(
@@ -41,6 +41,7 @@ def test_rolling_windows_aggregate_every_descendant_before_limiting(site, monkey
     client = client_for(site, prefix='/library')
     first = add_file(site, client, 'series/left/same.txt')
     second = add_file(site, client, 'series-old/left/same.txt')
+    parent_book = add_file(site, client, 'series-old/standalone.txt')
     direct = add_file(site, client, 'root.txt')
     hidden_path = site.books / '.private/hidden.txt'
     hidden_path.parent.mkdir()
@@ -57,7 +58,8 @@ def test_rolling_windows_aggregate_every_descendant_before_limiting(site, monkey
     monkeypatch.setattr(accounts, 'time', clock)
     for doc, age in [(first, 0), (first, 1), (first, accounts.DAY),
                      (second, accounts.DAY + 1), (second, 7 * accounts.DAY),
-                     (direct, 0), (old, 7 * accounts.DAY + 1), (hidden, 0), (missing, 0)]:
+                     (parent_book, 0), (direct, 0), (old, 7 * accounts.DAY + 1),
+                     (hidden, 0), (missing, 0)]:
         clock.time = lambda age=age: now - age
         site.store.record_reading_open(doc['id'], uuid4().hex)
     clock.time = lambda: now
@@ -65,33 +67,30 @@ def test_rolling_windows_aggregate_every_descendant_before_limiting(site, monkey
     base = site.books.name
     assert rows(client, 'files', 'all') == [
         ('same.txt', 'series/left', 3), ('same.txt', base + '/series-old/left', 2),
-        ('old.txt', 'series/left', 1), ('root.txt', base, 1)]
+        ('old.txt', 'series/left', 1), ('root.txt', base, 1),
+        ('standalone.txt', base + '/series-old', 1)]
     assert rows(client, 'files', 'day') == [
-        ('same.txt', 'series/left', 3), ('root.txt', base, 1)]
+        ('same.txt', 'series/left', 3), ('root.txt', base, 1),
+        ('standalone.txt', base + '/series-old', 1)]
     assert rows(client, 'files', 'week') == [
         ('same.txt', 'series/left', 3), ('same.txt', base + '/series-old/left', 2),
-        ('root.txt', base, 1)]
-    for period, root_reads, series_reads, old_reads in [
-        ('all', 7, 4, 2), ('day', 4, 3, 0), ('week', 6, 3, 2),
-    ]:
-        actual = rows(client, 'folders', period)
-        assert actual[0] == (base, base, root_reads)
-        assert ('series', 'series', series_reads) in actual
-        assert ('left', 'series/left', series_reads) in actual
-        assert (('left', base + '/series-old/left', old_reads) in actual) == bool(old_reads)
-        assert (('series-old', base + '/series-old', old_reads) in actual) == bool(old_reads)
-        assert len(actual) == (5 if old_reads else 3)
+        ('root.txt', base, 1), ('standalone.txt', base + '/series-old', 1)]
+    other_leaf = ('left', base + '/series-old/left', 2)
+    parent = ('series-old', base + '/series-old', 1)
+    assert rows(client, 'folders', 'all') == [('left', 'series/left', 4), other_leaf, parent]
+    assert rows(client, 'folders', 'day') == [('left', 'series/left', 3), parent]
+    assert rows(client, 'folders', 'week') == [('left', 'series/left', 3), other_leaf, parent]
 
     monkeypatch.setattr(site.module, 'LEADERBOARD_LIMIT', 1)
     assert len(rows(client)) == 1
-    assert rows(client, 'folders') == [(base, base, 7)]
+    assert rows(client, 'folders') == [('left', 'series/left', 4)]
     client.get('/files', dict(path=str(nested)))
     client.get('/api/files', dict(path=str(nested)))
-    assert rows(client, 'folders') == [(base, base, 7)]
+    assert rows(client, 'folders') == [('left', 'series/left', 4)]
 
 
 @pytest.mark.parametrize('include_parent', [False, True])
-def test_file_root_does_not_reveal_or_rank_an_unconfigured_parent(site, include_parent):
+def test_file_root_does_not_rank_its_parent(site, include_parent):
     relative = 'file-root-parent/standalone.txt'
     path = site.books / relative
     roots = [path, path.parent, site.books] if include_parent else [path]
@@ -103,21 +102,16 @@ def test_file_root_does_not_reveal_or_rank_an_unconfigured_parent(site, include_
     post_json(client, '/api/reader/open', {'handle': book['openHandle'], 'read_id': uuid4().hex})
 
     assert rows(client) == [(path.name, path.parent.name if include_parent else '', 1)]
-    if include_parent:
-        assert rows(client, 'folders') == [
-            (site.books.name, site.books.name, 1),
-            (path.parent.name, path.parent.name, 1),
-        ]
-    else:
+    assert rows(client, 'folders') == []
+    if not include_parent:
         assert path.parent.name not in client.get('/leaderboard').text
-        assert '这个时段还没有阅读记录' in client.get('/leaderboard', dict(kind='folders')).text
         client.get('/api/files', dict(path=str(path.parent)), status=403)
 
 
 def test_shared_receipts_keep_history_private_and_respect_scope(site):
     alice = client_for(site, prefix='/library')
     bob = client_for(site, 'bob', prefix='/library')
-    document = add_file(site, alice, 'sample.txt')
+    document = add_file(site, alice, 'series/sample.txt')
     anonymous = TestApp(site.app, extra_environ={'SCRIPT_NAME': '/library'})
     route = '/api/leaderboard/open'
     body = {'document_id': document['id'], 'read_id': uuid4().hex}
@@ -126,21 +120,35 @@ def test_shared_receipts_keep_history_private_and_respect_scope(site):
     alice.post_json(route, body, status=403)
     post_json(alice, route, dict(body, document_id=uuid4().hex), status=404)
 
-    site.store.save_settings(site.alice['id'], flags={'reading_history_enabled': False})
+    book = alice.get('/api/reader/book', dict(document_id=document['id'])).json['book']
+    first_open = {'handle': book['openHandle'], 'read_id': uuid4().hex}
+    assert post_json(alice, '/api/reader/open', first_open).json['reading_recorded']
+    assert len(site.store.list_readings(site.alice['id'])['items']) == 1
+    assert site.store.list_readings(site.bob['id'])['items'] == []
+
+    site.store.delete_reading(site.alice['id'])
+    site.store.save_settings(site.alice['id'], flags={
+        'reading_history_enabled': False, 'progress_sync_enabled': False,
+    })
     book = alice.get('/api/reader/book', dict(document_id=document['id'])).json['book']
     opened = {'handle': book['openHandle'], 'read_id': uuid4().hex}
     assert not post_json(alice, '/api/reader/open', opened).json['reading_recorded']
     assert not post_json(alice, '/api/reader/open', opened).json['reading_recorded']
     post_json(bob, '/api/reader/open', opened, status=403)
     post_json(alice, '/api/reader/open', {'handle': book['openHandle']})
-    post_json(bob, route, body)
-    post_json(bob, route, body)
-    assert rows(alice) == rows(bob) == [('sample.txt', site.books.name, 2)]
-    page = bob.get('/leaderboard')
-    assert 'no-store' in page.headers['Cache-Control']
-    assert '/library/reader?' in page.text
-    assert '/library/leaderboard?' in page.text
-    assert identity(alice)['user']['id'] not in page.text
+    assert post_json(bob, route, body).json == {'ok': True}
+    assert post_json(bob, route, body).json == {'ok': True}
+    assert rows(alice) == rows(bob) == [('sample.txt', site.books.name + '/series', 3)]
+    assert rows(alice, 'folders') == rows(bob, 'folders') == [('series', site.books.name + '/series', 3)]
+    alice_id = identity(alice)['user']['id']
+    for kind in ('files', 'folders'):
+        page = bob.get('/leaderboard', {'kind': kind, 'user_id': alice_id})
+        assert 'no-store' in page.headers['Cache-Control']
+        assert '/library/leaderboard?' in page.text
+        assert page.html.select_one('.leaderboard-count').get_text() == '3 次'
+        for private_value in (alice_id, first_open['read_id'], opened['read_id'], body['read_id']):
+            assert private_value not in page.text
+        assert 'alice' not in page.text
 
     elsewhere = site.root / 'other'
     elsewhere.mkdir()
@@ -194,6 +202,7 @@ def test_browser_navigation_and_reflow_count_only_real_opens(site):
         page = browser.new_page(viewport={'width': 1120, 'height': 800})
         route_site(page, client)
         page.goto(origin + '/files')
+        page.get_by_label('站点导航', exact=True).click()
         page.get_by_role('navigation', name='主要导航').get_by_role('link', name='排行榜').click()
         page.get_by_text('这个时段还没有阅读记录。').wait_for()
 
@@ -226,7 +235,9 @@ def test_browser_navigation_and_reflow_count_only_real_opens(site):
         assert page.get_by_role('link', name='文件夹', exact=True).get_attribute('aria-current') == 'page'
         assert page.get_by_role('link', name='一日榜', exact=True).get_attribute('aria-current') == 'page'
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        page.get_by_role('link', name='browser-test', exact=False).last.click()
+        folder_list = page.get_by_role('list', name='阅读次数排名')
+        assert folder_list.get_by_role('listitem').count() == 1
+        folder_list.get_by_role('link', name='browser-test', exact=False).click()
         page.wait_for_url('**/files?path=*')
         assert rows(client, 'folders', 'day')[0][2] == 3
 

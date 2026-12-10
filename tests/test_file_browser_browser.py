@@ -70,10 +70,13 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
                               for cookie in client.cookiejar])
     page.goto(live_origin + PREFIX + '/files')
     wait_loaded(page)
+    toggle = page.get_by_label('站点导航', exact=True)
+    toggle.click()
     assert page.locator('.account-nav a').all_text_contents() == ['发现文档', '文件浏览', '排行榜', '词库速查', '我的书架', '历史记录', '我的分享']
     assert page.locator('.account-nav [aria-current=page]').inner_text() == '文件浏览'
     for box in page.locator('.account-nav a').evaluate_all('nodes => nodes.map(node => { const r=node.getBoundingClientRect(); return {left:r.left,right:r.right}; })'):
-        assert 0 <= box['left'] and box['right'] <= width
+        assert 0 <= box['left'] < box['right'] <= width
+    toggle.click()
     page.locator('.files-list').get_by_role('link', name=site.books.name, exact=True).click()
     page.locator('.files-list').get_by_role('link', name=browse_folder.name, exact=True).click()
     page.locator('.files-list').get_by_role('link', name=child.name, exact=True).click()
@@ -86,6 +89,7 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     page.locator('.files-list').get_by_role('link', name=title, exact=True).focus()
     page.keyboard.press('Enter')
     page.wait_for_url('**/library/reader?**')
+    assert toggle.count() == 0
     page.frame_locator('#page-area iframe').get_by_text(body, exact=True).wait_for()
     page.get_by_role('link', name='返回文件浏览', exact=True).click()
     page.wait_for_url('**/library/files?**')

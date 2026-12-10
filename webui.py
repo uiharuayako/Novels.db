@@ -36,6 +36,7 @@ from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
 from webui_data import ApplicationData, MARKUP_FORMATS, json_response, request_json
 from shares import ShareLinks
 from file_browser import DirectoryPager, CursorExpired
+from index_refresh import IndexRefresh
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 bottle.TEMPLATE_PATH.insert(0, os.path.join(APP_ROOT, 'views'))
@@ -1941,18 +1942,12 @@ def leaderboard():
             rows.append(dict(name=os.path.basename(path), location=location(folder),
                              reads=reads, url=url, path=path))
             continue
-        while True:
-            if folder not in folder_access:
-                folder_access[folder] = (current_path(folder), os.access(folder, os.R_OK | os.X_OK))
-            in_scope, browsable = folder_access[folder]
-            if not in_scope:
-                break
-            if browsable:
-                folders[folder] = folders.get(folder, 0) + reads
-            parent = os.path.dirname(folder)
-            if parent == folder:
-                break
-            folder = parent
+        if folder in roots:
+            continue
+        if folder not in folder_access:
+            folder_access[folder] = current_path(folder) and os.access(folder, os.R_OK | os.X_OK)
+        if folder_access[folder]:
+            folders[folder] = folders.get(folder, 0) + reads
 
     if kind == 'folders':
         rows = [dict(name=os.path.basename(path) or location(path), location=location(path),
@@ -3040,11 +3035,17 @@ def limit_wordlist_upload():
             bottle.abort(413, '词库文件不能超过 512 KiB。')
 
 
+def index_refresh():
+    confdir = get_config()['confdir']
+    return IndexRefresh(account_store.path, confdir, os.fsdecode(get_dbdir(confdir)))
+
+
 account_web.install(bottle.default_app(), account_store, callbacks={
     'settings_locked': lambda: bool(get_config()['rclc_nosettings']),
     'legacy_import': lambda data: appdata.import_legacy(data),
     'chm_resource_session': chm_resource_session,
     'public_share_request': lambda: sharelinks.public_request(),
+    'index_refresh': index_refresh,
 })
 appdata = ApplicationData(bottle.default_app(), account_store, sys.modules[__name__])
 sharelinks = ShareLinks(bottle.default_app(), account_store, sys.modules[__name__], appdata)
