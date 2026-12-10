@@ -67,12 +67,12 @@ final class TextPages {
         starts.clear();
         starts.add(0);
         page = 0;
-        while (end(view) <= position && end(view) < text.length()) page++;
+        while (end(page, view) <= position && end(page, view) < text.length()) page++;
     }
 
-    private int end(TextView view) {
-        if (page + 1 < starts.size()) return starts.get(page + 1);
-        int start = position();
+    private int end(int index, TextView view) {
+        if (index + 1 < starts.size()) return starts.get(index + 1);
+        int start = starts.get(index);
         if (width <= 0 || height <= 0 || start >= text.length()) return text.length();
         int limit = start + Math.min(text.length() - start, 4096);
         for (;;) {
@@ -99,22 +99,36 @@ final class TextPages {
         }
     }
 
-    void turn(int direction, TextView view) {
-        if (direction < 0 && page > 0) page--;
-        if (direction > 0 && end(view) < text.length()) page++;
+    boolean canTurn(int direction, TextView view) {
+        return direction < 0 ? page > 0 : end(page, view) < text.length();
+    }
+
+    boolean turn(int direction, TextView view) {
+        if (!canTurn(direction, view)) return false;
+        page += direction;
+        return true;
     }
 
     int progress(TextView view) {
-        return text.isEmpty() ? 100 : Math.round(100f * end(view) / text.length());
+        return text.isEmpty() ? 100 : Math.round(100f * end(page, view) / text.length());
     }
 
     int pageNumber() { return page + 1; }
     int position() { return starts.get(page); }
 
     String content(TextView view) {
-        int end = end(view);
+        return content(page, view);
+    }
+
+    String adjacentContent(int direction, TextView view) {
+        return content(page + direction, view);
+    }
+
+    private String content(int index, TextView view) {
+        int start = starts.get(index);
+        int end = end(index, view);
         // Avoid introducing an extra blank line at the end of a split paragraph.
-        if (end > position() && text.charAt(end - 1) == '\n') end--;
-        return text.substring(position(), end);
+        if (end > start && text.charAt(end - 1) == '\n') end--;
+        return text.substring(start, end);
     }
 }

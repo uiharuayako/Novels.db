@@ -1,5 +1,8 @@
 package dev.novelsdb.android;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -7,24 +10,33 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Rect;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Layout;
+import android.text.TextUtils;
 import android.util.Log;
-import android.view.GestureDetector;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebSettings;
 import android.widget.FrameLayout;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -41,7 +53,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -78,6 +92,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private NshView shell;
     private FrameLayout root;
     private FrameLayout frame;
+    private ReaderStatusBar readerStatus;
     private boolean shellStarted;
     private boolean settingsOpen;
     private boolean loginRequired;
@@ -88,6 +103,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private ReadingLog reading;
     private List<Library.Book> shelfBooks = Collections.emptyList();
     private boolean shelfError;
+    private boolean recoveringFolders;
 
     private String searchQuery = "";
     private String searchId = "";
@@ -107,7 +123,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private Library.Book openBook;
     private TextPages pages;
-    private TextView textPage;
+    private ReaderPageView textPage;
     private int resumeOffset;
     private int screenVersion;
     private ValueCallback<Uri[]> upload;
@@ -142,6 +158,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         root = new FrameLayout(this);
         root.setFocusableInTouchMode(true);
         frame = new FrameLayout(this);
+        readerStatus = new ReaderStatusBar(this);
         shell = new NshView(this);
         shell.setErrorListener(error -> {
             Log.e("NovelsShell", error);
@@ -150,16 +167,23 @@ public final class MainActivity extends Activity implements Browser.Host {
         shell.registerComponent("novels.document", context -> new DocumentSurface());
         registerShellActions();
         root.addView(shell, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(root);
-        if (Build.VERSION.SDK_INT >= 35) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            if (Build.VERSION.SDK_INT < 35) {
+                WindowManager.LayoutParams attributes = getWindow().getAttributes();
+                attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(attributes);
+            }
+            root.setClipToPadding(false);
             root.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                if (readingLayout) positionReaderStatus(insets);
                 return WindowInsets.CONSUMED;
             });
-            root.requestApplyInsets();
         }
+        setContentView(root);
         getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -294,6 +318,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private void showNative(Screen next) {
         if (next == Screen.SHELF || next == Screen.HISTORY || next == Screen.ANALYSIS) loadShelf();
         show(next, null);
+        if (next == Screen.SHELF) recoverShelfFolders();
         if (next == Screen.FILES && directory == null && !directoryLoading && directoryError.isEmpty()) {
             loadDirectory(directoryPath, "");
         }
@@ -359,6 +384,28 @@ public final class MainActivity extends Activity implements Browser.Host {
         return rows;
     }
 
+    private List<Map<String, Object>> shelfFolderRows() {
+        Map<Library.Folder, List<Library.Book>> groups = new LinkedHashMap<>();
+        for (Library.Book book : shelfBooks) {
+            groups.computeIfAbsent(book.folder, key -> new ArrayList<>()).add(book);
+        }
+        Comparator<Library.Book> byName = Library.bookOrder();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (var entry : groups.entrySet()) {
+            Library.Folder folder = entry.getKey();
+            List<Library.Book> books = entry.getValue();
+            books.sort(byName);
+            String path = folder == null ? "" : folder.path();
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", folder == null ? "" : Uri.encode(folder.instance()) + ":" + path);
+            row.put("name", folder == null ? "未归类" : path.equals("/") ? path : path.substring(path.lastIndexOf('/') + 1));
+            row.put("detail", path);
+            row.put("books", bookRows(books));
+            rows.add(row);
+        }
+        return rows;
+    }
+
     private Map<String, Object> shellState() {
         Map<String, Object> state = new HashMap<>();
         state.put("screen", settingsOpen ? "settings" : screen.name().toLowerCase(Locale.ROOT));
@@ -391,7 +438,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                 }
             }
             case SHELF -> {
-                state.put("books", bookRows(shelfBooks));
+                state.put("shelfFolders", shelfFolderRows());
                 state.put("shelfError", shelfError);
             }
             case HISTORY, ANALYSIS -> {
@@ -403,7 +450,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             }
             case TEXT -> {
                 state.put("page", pages == null ? 0 : pages.pageNumber());
-                state.put("percent", pages == null ? 0 : pages.progress(textPage));
+                state.put("percent", pages == null ? 0 : pages.progress(textPage.current));
             }
             default -> { }
         }
@@ -414,20 +461,56 @@ public final class MainActivity extends Activity implements Browser.Host {
         return !settingsOpen && (screen == Screen.TEXT || (screen == Screen.WEB && browser != null && !readerMode.isEmpty()));
     }
 
+    @android.annotation.TargetApi(30)
+    private void positionReaderStatus(WindowInsets insets) {
+        int systemHeight = insets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+        int height = Math.max(systemHeight, readerStatus.height());
+        FrameLayout.LayoutParams statusLayout = (FrameLayout.LayoutParams) readerStatus.getLayoutParams();
+        if (statusLayout.height != height) {
+            statusLayout.height = height;
+            readerStatus.setLayoutParams(statusLayout);
+        }
+        int safeTop = root.getPaddingTop();
+        readerStatus.setTranslationY(-safeTop);
+        setReaderTopMargin(Math.max(0, height - safeTop));
+
+        Rect camera = insets.getDisplayCutout() == null ? new Rect() : insets.getDisplayCutout().getBoundingRectTop();
+        int left = camera.left < dp(70) ? Math.max(0, camera.right - root.getPaddingLeft()) : 0;
+        int rightEdge = root.getWidth() - root.getPaddingRight();
+        int right = !camera.isEmpty() && camera.right > rightEdge - dp(110)
+            ? Math.max(0, rightEdge - camera.left) : 0;
+        readerStatus.setSideClearance(left, right);
+    }
+
+    private void setReaderTopMargin(int margin) {
+        FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams) shell.getLayoutParams();
+        if (layout.topMargin == margin) return;
+        layout.topMargin = margin;
+        shell.setLayoutParams(layout);
+    }
+
     private void updateReadingSystemBars() {
         boolean readingNow = isReading();
         if (readingNow == readingLayout) return;
         readingLayout = readingNow;
+        setReaderTopMargin(readingNow ? readerStatus.height() : 0);
+        if (readingNow) root.addView(readerStatus, new FrameLayout.LayoutParams(-1, readerStatus.height()));
+        else root.removeView(readerStatus);
         if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsets insets = root.getRootWindowInsets();
+            if (readingNow && insets != null) positionReaderStatus(insets);
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
                 controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                if (readingNow) controller.hide(WindowInsets.Type.navigationBars());
-                else controller.show(WindowInsets.Type.navigationBars());
+                if (readingNow) controller.hide(WindowInsets.Type.systemBars());
+                else controller.show(WindowInsets.Type.systemBars());
             }
+            root.requestApplyInsets();
         } else {
             int appearance = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            if (readingNow) appearance |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            if (readingNow) appearance |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
             getWindow().getDecorView().setSystemUiVisibility(appearance);
         }
     }
@@ -435,6 +518,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private void publish() {
         updateReadingSystemBars();
         root.setBackgroundColor(paper());
+        readerStatus.setColors(paper(), primaryText());
         getWindow().setStatusBarColor(chrome());
         getWindow().setNavigationBarColor(chrome());
         if (shellStarted) shell.send("novels.state", shellState());
@@ -536,10 +620,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             connectNewInstance();
         } else {
             if (browser != null) browser.setInk(ink);
-            if (textPage != null) {
-                textPage.setBackgroundColor(paper());
-                textPage.setTextColor(primaryText());
-            }
+            if (textPage != null) textPage.updateColors();
             closeSettings();
         }
     }
@@ -717,6 +798,42 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
     }
 
+    private void recoverShelfFolders() {
+        if (instance == null || switchingInstance || loginRequired || recoveringFolders || !hasNetwork()) return;
+        List<Library.Book> missing = new ArrayList<>();
+        for (Library.Book book : shelfBooks) {
+            if (book.folder == null && canReadOnline(book)) missing.add(book);
+        }
+        if (missing.isEmpty()) return;
+        Instance requested = instance;
+        Transfers client = transfers();
+        recoveringFolders = true;
+        IO.execute(() -> {
+            for (Library.Book book : missing) {
+                if (requested != instance) break;
+                try {
+                    client.recoverFolder(book);
+                } catch (IOException | JSONException error) {
+                    int code = status(error);
+                    Log.d("NovelsReader", "未能补全目录 (" + error.getClass().getSimpleName() + ", " + code + ")");
+                    if (code != 403 && code != 404) break;
+                }
+            }
+            onUi(() -> {
+                recoveringFolders = false;
+                if (screen == Screen.SHELF) {
+                    loadShelf();
+                    publish();
+                }
+            });
+        });
+    }
+
+    private boolean hasNetwork() {
+        ConnectivityManager network = getSystemService(ConnectivityManager.class);
+        return network != null && network.getActiveNetwork() != null;
+    }
+
     private interface ReaderPage {
         URI resolve() throws IOException;
     }
@@ -859,25 +976,19 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void openOffline(Library.Book book) {
         readerReturn = activeTab();
-        textPage = new ReaderPageView();
-        textPage.setText("正在打开文件…");
-        textPage.setTextSize(19);
-        textPage.setTextColor(primaryText());
-        textPage.setBackgroundColor(paper());
-        textPage.setLineSpacing(dp(3), 1.25f);
-        textPage.setIncludeFontPadding(false);
-        textPage.setFocusableInTouchMode(true);
-        textPage.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
-        textPage.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
-        textPage.setPadding(dp(18), dp(12), dp(18), dp(6));
+        pages = null;
+        textPage = new ReaderPageView(book.name);
+        textPage.current.setText("正在打开文件…");
         openBook = book;
         resumeOffset = prefs.getInt("position:" + book.id, 0);
         show(Screen.TEXT, textPage);
         textPage.requestFocus();
-        TextView view = textPage;
+        ReaderPageView surface = textPage;
+        TextView view = surface.current;
         int request = screenVersion;
         view.addOnLayoutChangeListener((changed, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (view == textPage && pages != null && (r - l != oldR - oldL || b - t != oldB - oldT)) {
+            if (surface == textPage && pages != null && (r - l != oldR - oldL || b - t != oldB - oldT)) {
+                surface.cancelSlide();
                 pages.measure(view, resumeOffset);
                 refreshPage();
             }
@@ -904,42 +1015,237 @@ public final class MainActivity extends Activity implements Browser.Host {
         });
     }
 
-    private final class ReaderPageView extends TextView {
-        private final GestureDetector gestures;
-        private int tapDirection = 1;
+    private final class ReaderPageView extends FrameLayout {
+        private final TextView current = newPage();
+        private final TextView adjacent = newPage();
+        private final LinearLayout topMenu = new LinearLayout(getContext());
+        private final LinearLayout bottomMenu = new LinearLayout(getContext());
+        private final TextView bookTitle = new TextView(getContext());
+        private final Button exit = menuButton("←", () -> {
+            closeMenu();
+            goBack();
+        });
+        private final Button previous = menuButton("上一页", () -> turnOffline(-1));
+        private final Button next = menuButton("下一页", () -> turnOffline(1));
+        private final Button settings = menuButton("阅读设置", () -> {
+            closeMenu();
+            openSettings();
+        });
+        private final int touchSlop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        private float startX;
+        private float startY;
+        private long downTime;
+        private boolean moved;
+        private boolean dragging;
+        private boolean tracking;
+        private int adjacentDirection;
+        private ValueAnimator slide;
 
-        ReaderPageView() {
+        ReaderPageView(String title) {
             super(MainActivity.this);
             setClickable(true);
-            gestures = new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
-                @Override public boolean onDown(MotionEvent event) { return true; }
+            setFocusableInTouchMode(true);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+            addView(current, new LayoutParams(-1, -1));
+            addView(adjacent, new LayoutParams(-1, -1));
+            adjacent.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            adjacent.setVisibility(INVISIBLE);
+            addMenus(title);
+            updateColors();
+        }
 
-                @Override public boolean onSingleTapUp(MotionEvent event) {
-                    tapDirection = event.getX() < getWidth() * 0.25f ? -1 : 1;
-                    return performClick();
-                }
+        private void addMenus(String title) {
+            for (LinearLayout menu : new LinearLayout[] {topMenu, bottomMenu}) {
+                menu.setGravity(Gravity.CENTER_VERTICAL);
+                menu.setClickable(true);
+                menu.setVisibility(GONE);
+            }
+            exit.setContentDescription("退出阅读");
+            exit.setTextSize(23);
+            topMenu.addView(exit, dp(52), -1);
+            bookTitle.setText(title);
+            bookTitle.setTextSize(16);
+            bookTitle.setSingleLine();
+            bookTitle.setEllipsize(TextUtils.TruncateAt.END);
+            topMenu.addView(bookTitle, new LinearLayout.LayoutParams(0, -2, 1));
+            topMenu.setPadding(0, 0, dp(18), 0);
+            addView(topMenu, new LayoutParams(-1, dp(52), Gravity.TOP));
 
-                @Override public boolean onFling(MotionEvent start, MotionEvent finish, float vx, float vy) {
-                    if (start == null || finish == null) return false;
-                    float dx = finish.getX() - start.getX();
-                    float dy = finish.getY() - start.getY();
-                    if (Math.abs(dx) < Math.max(dp(48), getWidth() * 0.12f)
-                            || Math.abs(dx) <= Math.abs(dy) * 1.3f) return false;
-                    turnOffline(dx < 0 ? 1 : -1);
-                    return true;
-                }
-            });
+            for (Button action : new Button[] {previous, next, settings}) {
+                bottomMenu.addView(action, new LinearLayout.LayoutParams(0, -1, 1));
+            }
+            addView(bottomMenu, new LayoutParams(-1, dp(52), Gravity.BOTTOM));
+        }
+
+        private Button menuButton(String label, Runnable action) {
+            Button button = new Button(getContext(), null, android.R.attr.borderlessButtonStyle);
+            button.setAllCaps(false);
+            button.setText(label);
+            button.setOnClickListener(view -> action.run());
+            return button;
+        }
+
+        void updateMenuActions() {
+            previous.setEnabled(pages != null && pages.canTurn(-1, current));
+            boolean lastPage = pages != null && !pages.canTurn(1, current);
+            next.setText(lastPage ? "下一本" : "下一页");
+            next.setEnabled(pages != null && (!lastPage || !downloading && canFindNextBook()));
+        }
+
+        boolean closeMenu() {
+            if (topMenu.getVisibility() != VISIBLE) return false;
+            topMenu.setVisibility(GONE);
+            bottomMenu.setVisibility(GONE);
+            return true;
+        }
+
+        private TextView newPage() {
+            TextView view = new TextView(getContext());
+            view.setTextSize(19);
+            view.setLineSpacing(dp(3), 1.25f);
+            view.setIncludeFontPadding(false);
+            view.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
+            view.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
+            view.setPadding(dp(18), dp(12), dp(18), dp(6));
+            return view;
+        }
+
+        void updateColors() {
+            current.setBackgroundColor(paper());
+            adjacent.setBackgroundColor(paper());
+            current.setTextColor(primaryText());
+            adjacent.setTextColor(primaryText());
+            bookTitle.setTextColor(primaryText());
+            for (Button action : new Button[] {exit, previous, next, settings}) {
+                action.setTextColor(new android.content.res.ColorStateList(
+                    new int[][] {{-android.R.attr.state_enabled}, {}},
+                    new int[] {ink ? 0xFF666666 : 0xFF627267, primaryText()}));
+            }
+            for (LinearLayout menu : new LinearLayout[] {topMenu, bottomMenu}) {
+                menu.setBackgroundColor(chrome());
+                menu.setElevation(ink ? 0 : dp(3));
+            }
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            gestures.onTouchEvent(event);
+            float dx = event.getX() - startX;
+            float dy = event.getY() - startY;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    if (slide != null) slide.end();
+                    startX = event.getX();
+                    startY = event.getY();
+                    downTime = event.getEventTime();
+                    moved = false;
+                    dragging = false;
+                    tracking = true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (!tracking) break;
+                    if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) > touchSlop) {
+                        moved = true;
+                        dragging = Math.abs(dx) > Math.abs(dy) * 1.3f;
+                    }
+                    if (dragging && !ink && topMenu.getVisibility() != VISIBLE) preview(dx);
+                }
+                case MotionEvent.ACTION_UP -> {
+                    if (!tracking) break;
+                    tracking = false;
+                    if (topMenu.getVisibility() == VISIBLE) {
+                        closeMenu();
+                        break;
+                    }
+                    if (dragging) {
+                        boolean commit = Math.abs(dx) >= Math.max(dp(48), getWidth() * 0.12f);
+                        if (ink) {
+                            if (commit) turnOffline(dx < 0 ? 1 : -1);
+                        } else {
+                            preview(dx);
+                            if (commit && dx < 0 && adjacentDirection == 0) turnOffline(1);
+                            else settle(commit);
+                        }
+                    } else if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) <= touchSlop
+                            && event.getEventTime() - downTime <= ViewConfiguration.getLongPressTimeout()) {
+                        float x = event.getX() / getWidth();
+                        if (x >= 0.35f && x <= 0.65f) performClick();
+                        else turnOffline(x < 0.25f ? -1 : 1);
+                    }
+                }
+                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    tracking = false;
+                    settle(false);
+                }
+                default -> { }
+            }
             return true;
+        }
+
+        private void preview(float offset) {
+            int direction = offset < 0 ? 1 : -1;
+            if (pages == null || !pages.canTurn(direction, current)) {
+                resetPreview();
+                return;
+            }
+            if (adjacentDirection != direction) {
+                adjacent.setText(pages.adjacentContent(direction, current));
+                adjacent.setVisibility(VISIBLE);
+                adjacentDirection = direction;
+            }
+            positionPages(Math.max(-getWidth(), Math.min(getWidth(), offset)));
+        }
+
+        private void positionPages(float offset) {
+            current.setTranslationX(offset);
+            adjacent.setTranslationX(offset + adjacentDirection * getWidth());
+        }
+
+        private void settle(boolean commit) {
+            int direction = adjacentDirection;
+            if (direction == 0 || slide != null) return;
+            float start = current.getTranslationX();
+            float end = commit ? -direction * getWidth() : 0;
+            float distance = Math.abs(end - start);
+            slide = ValueAnimator.ofFloat(start, end);
+            slide.setDuration(distance == 0 ? 0 : 130 + Math.round(230 * distance / getWidth()));
+            slide.setInterpolator(new DecelerateInterpolator(1.5f));
+            slide.addUpdateListener(animation -> positionPages((float) animation.getAnimatedValue()));
+            slide.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (slide != animation) return;
+                    slide = null;
+                    resetPreview();
+                    if (commit && textPage == ReaderPageView.this) turnOffline(direction);
+                }
+            });
+            slide.start();
+        }
+
+        private void resetPreview() {
+            adjacentDirection = 0;
+            current.setTranslationX(0);
+            adjacent.setVisibility(INVISIBLE);
+        }
+
+        void cancelSlide() {
+            tracking = false;
+            ValueAnimator animation = slide;
+            slide = null;
+            if (animation != null) animation.cancel();
+            resetPreview();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelSlide();
+            super.onDetachedFromWindow();
         }
 
         @Override public boolean performClick() {
             super.performClick();
-            turnOffline(tapDirection);
-            tapDirection = 1;
+            if (openBook != null && isReading() && !closeMenu()) {
+                updateMenuActions();
+                topMenu.setVisibility(VISIBLE);
+                bottomMenu.setVisibility(VISIBLE);
+            }
             return true;
         }
 
@@ -962,14 +1268,73 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void turnOffline(int direction) {
         if (pages == null) return;
-        pages.turn(direction, textPage);
+        textPage.cancelSlide();
+        if (!pages.turn(direction, textPage.current)) {
+            if (direction > 0 && canFindNextBook()) openNextBook();
+            return;
+        }
         resumeOffset = pages.position();
         prefs.edit().putInt("position:" + openBook.id, resumeOffset).apply();
         refreshPage();
     }
 
+    private boolean canFindNextBook() {
+        return openBook != null && (openBook.folder != null || canReadOnline(openBook));
+    }
+
+    private void openNextBook() {
+        if (downloading) return;
+        Library.Book book = openBook;
+        Transfers client = canReadOnline(book) && hasNetwork() ? transfers() : null;
+        int request = screenVersion;
+        downloading = true;
+        textPage.updateMenuActions();
+        IO.execute(() -> {
+            try {
+                Library.Book next;
+                boolean offlineFallback = false;
+                if (client == null) {
+                    Library.Book current = library.get(book.id);
+                    if (current.folder == null) throw new Transfers.Problem("联网后可获取此书的文件夹信息。");
+                    next = library.next(current);
+                } else {
+                    Transfers.Source source = null;
+                    Library.Book cached = null;
+                    try {
+                        source = client.following(book);
+                    } catch (IOException | JSONException error) {
+                        cached = library.next(library.get(book.id));
+                        if (cached == null) throw error;
+                        offlineFallback = true;
+                    }
+                    next = source == null ? cached : client.save(source);
+                }
+                Library.Book following = next;
+                boolean reportFallback = offlineFallback;
+                onUi(() -> {
+                    downloading = false;
+                    if (request != screenVersion || settingsOpen) return;
+                    if (following == null) message("已到此文件夹末尾。");
+                    else {
+                        if (reportFallback) message("无法读取实例目录，正在打开下一本已下载的书。");
+                        openSaved(following);
+                    }
+                    if (textPage != null) textPage.updateMenuActions();
+                });
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                onUi(() -> {
+                    downloading = false;
+                    if (request != screenVersion || settingsOpen) return;
+                    textPage.updateMenuActions();
+                    message(error instanceof Transfers.Problem ? error.getMessage() : "无法打开下一本，请重试。");
+                });
+            }
+        });
+    }
+
     private void refreshPage() {
-        textPage.setText(pages.content(textPage));
+        textPage.current.setText(pages.content(textPage.current));
+        if (textPage.topMenu.getVisibility() == View.VISIBLE) textPage.updateMenuActions();
         publish();
     }
 
@@ -1195,6 +1560,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void goBack() {
         if (settingsOpen) closeSettings();
+        else if (screen == Screen.TEXT && textPage != null && textPage.closeMenu()) return;
         else if (screen == Screen.TEXT && readerReturn == Screen.LEADERBOARD) {
             showWeb(null, Screen.LEADERBOARD);
             browser.reload();

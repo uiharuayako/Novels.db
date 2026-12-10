@@ -12,6 +12,7 @@ import moreIcon from "./assets/more.svg";
 
 type Tab = "discover" | "files" | "leaderboard" | "shelf" | "history" | "more";
 type Book = { id: string; name: string; opened: number; reads: number };
+type ShelfFolder = { id: string; name: string; detail: string; books: Book[] };
 type SearchHit = { key: string; title: string; format: string; snippet: string; document: string; preview: string };
 type Crumb = { name: string; path: string };
 type FileEntry = { name: string; path: string; kind: "directory" | "file"; format: string; supported: boolean; unavailable: string };
@@ -25,7 +26,7 @@ type State = {
   loginRequired: boolean;
   opening: string;
   readingOnline: boolean;
-  books?: Book[];
+  shelfFolders?: ShelfFolder[];
   history?: Book[];
   readingTotal?: number;
   downloadTotal?: number;
@@ -270,8 +271,31 @@ function formatDate(timestamp: number) {
     + " " + twoDigits(local.getHours()) + ":" + twoDigits(local.getMinutes());
 }
 
+function BookRows(props: {
+  theme: Theme; books: Book[]; history?: boolean; open: (id: string) => void; manage: (id: string) => void;
+}) {
+  return (
+    <Each of={props.books} key={(book) => book.id}>
+      {(book) => (
+        <View style={{
+          flexDirection: "row", alignItems: "center", gap: 8, padding: 8, borderRadius: 12,
+          borderWidth: 1, borderColor: props.theme.border, backgroundColor: props.theme.chrome,
+        }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Row theme={props.theme} title={book().name} roleLabel={"打开 " + book().name}
+              detail={props.history ? formatDate(book().opened) + " · " + book().reads + " 次" : undefined}
+              onPress={() => props.open(book().id)} />
+          </View>
+          <Action label="管理" minWidth={62} theme={props.theme} onPress={() => props.manage(book().id)} />
+        </View>
+      )}
+    </Each>
+  );
+}
+
 function BookList(props: {
-  theme: Theme; books: Book[]; error: boolean; history?: boolean;
+  theme: Theme; books: Book[]; error: boolean; history: boolean; folders: ShelfFolder[];
+  expanded: string | null; toggle: (id: string) => void;
   discover: () => void; open: (id: string) => void; manage: (id: string) => void;
 }) {
   return (
@@ -279,7 +303,7 @@ function BookList(props: {
       <Heading theme={props.theme}>{props.history ? "阅读历史" : "书架"}</Heading>
       <TextNotice theme={props.theme}>{props.history ? "此设备的阅读记录" : "保存在此设备的下载原件"}</TextNotice>
       <If when={!props.error} else={<TextNotice theme={props.theme} error>无法读取下载书目。</TextNotice>}>
-        <If when={props.books.length === 0}>
+        <If when={props.history ? props.books.length === 0 : props.folders.length === 0}>
           <View style={{
             alignItems: "center", padding: 24, paddingVertical: 30, gap: 14, borderRadius: 12,
             borderWidth: 1, borderColor: props.theme.border, backgroundColor: props.theme.panel,
@@ -295,21 +319,26 @@ function BookList(props: {
             <Action label="前往发现" theme={props.theme} onPress={props.discover} />
           </View>
         </If>
-        <Each of={props.books} key={(book) => book.id}>
-          {(book) => (
-            <View style={{
-              flexDirection: "row", alignItems: "center", gap: 8, padding: 8, borderRadius: 12,
-              borderWidth: 1, borderColor: props.theme.border, backgroundColor: props.theme.chrome,
-            }}>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Row theme={props.theme} title={book().name} roleLabel={"打开 " + book().name}
-                  detail={props.history ? formatDate(book().opened) + " · " + book().reads + " 次" : undefined}
-                  onPress={() => props.open(book().id)} />
+        <If when={props.history} else={
+          <Each of={props.folders} key={(folder) => folder.id}>
+            {(folder) => (
+              <View style={{ gap: 8 }}>
+                <Row theme={props.theme}
+                  title={(props.expanded === folder().id ? "▾ " : "▸ ") + folder().name}
+                  detail={folder().books.length + " 本" + (folder().detail ? " · " + folder().detail : "")}
+                  roleLabel={(props.expanded === folder().id ? "收起 " : "展开 ") + folder().name}
+                  onPress={() => props.toggle(folder().id)} />
+                <If when={props.expanded === folder().id}>
+                  <View style={{ gap: 8, paddingLeft: 12 }}>
+                    <BookRows theme={props.theme} books={folder().books} open={props.open} manage={props.manage} />
+                  </View>
+                </If>
               </View>
-              <Action label="管理" minWidth={62} theme={props.theme} onPress={() => props.manage(book().id)} />
-            </View>
-          )}
-        </Each>
+            )}
+          </Each>
+        }>
+          <BookRows theme={props.theme} books={props.books} history open={props.open} manage={props.manage} />
+        </If>
       </If>
     </Page>
   );
@@ -454,6 +483,7 @@ function App() {
     }
   });
   const commandError = signal("");
+  const expandedShelfFolder = signal<string | null>(null);
   async function call(name: string, data?: string | number) {
     commandError.set("");
     try {
@@ -503,8 +533,9 @@ function App() {
         </Page>
       </If>
       <If when={state().screen === "shelf" || state().screen === "history"}>
-        <BookList theme={theme()} books={(state().screen === "shelf" ? state().books : state().history) ?? []}
+        <BookList theme={theme()} books={state().history ?? []} folders={state().shelfFolders ?? []}
           history={state().screen === "history"} error={!!state().shelfError}
+          expanded={expandedShelfFolder()} toggle={(id) => expandedShelfFolder.set(expandedShelfFolder() === id ? null : id)}
           discover={() => navigate("discover")} open={open} manage={manage} />
       </If>
       <If when={state().screen === "more"}>

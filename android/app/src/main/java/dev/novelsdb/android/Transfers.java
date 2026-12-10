@@ -18,6 +18,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -29,8 +30,8 @@ final class Transfers {
     private static final Pattern HEADER_NAME = Pattern.compile(
         "(?:^|;)\\s*filename\\s*=\\s*(?:\"([^\"]*)\"|([^;]*))", Pattern.CASE_INSENSITIVE);
 
-    record Source(URI url, String name, long size, Library.Origin origin) {
-        Source(URI url, String name, long size) { this(url, name, size, null); }
+    record Source(URI url, String name, long size, Library.Origin origin, Library.Folder folder) {
+        Source(URI url, String name, long size) { this(url, name, size, null, null); }
     }
     record Choice(String label, Source source) {}
 
@@ -77,6 +78,37 @@ final class Transfers {
             choices.add(choice(payload.getJSONObject("book")));
         }
         return choices;
+    }
+
+    Library.Book recoverFolder(Library.Book book) throws IOException, JSONException {
+        URI page = Catalog.readerPage(instance, book.origin.document());
+        Source source = readerChoices(page, false).get(0).source();
+        return source == null ? book : library.rememberFolder(book, source.folder());
+    }
+
+    Source following(Library.Book book) throws IOException, JSONException {
+        String document = book.origin.document();
+        JSONObject data = readJson(instance.base.resolve("api/reader/folder?resume=0&document_id=" + document));
+        JSONArray items = data.getJSONArray("items");
+        Source current = null;
+        List<Source> siblings = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            Source source = choice(items.getJSONObject(i)).source();
+            if (source == null || source.folder() == null) continue;
+            if (document.equals(source.origin().document())) current = source;
+            siblings.add(source);
+        }
+        if (current == null) throw new Problem("无法在实例目录中定位当前书目。");
+        library.rememberFolder(book, current.folder());
+        if (data.optBoolean("truncated")) throw new Problem("实例目录清单不完整。");
+        Comparator<Source> order = Comparator.comparing(Source::name, Library.filenameOrder())
+            .thenComparing(source -> source.origin().document());
+        Source next = null;
+        for (Source source : siblings) {
+            if (current.folder().equals(source.folder()) && order.compare(source, current) > 0
+                    && (next == null || order.compare(source, next) < 0)) next = source;
+        }
+        return next;
     }
 
     private JSONObject readManifest(Uri endpoint) throws IOException, JSONException {
@@ -133,7 +165,8 @@ final class Transfers {
         String label = !path.isEmpty() && !path.startsWith("/") && !path.contains(":") ? path : name;
         String document = item.optString("documentId");
         Library.Origin origin = document.matches("[a-f0-9]{32}") ? new Library.Origin(instance.libraryKey(), document) : null;
-        return new Choice(label, new Source(url, name, size, origin));
+        Library.Folder folder = origin == null ? null : Library.Folder.fromFile(origin.instance(), item.optString("path"));
+        return new Choice(label, new Source(url, name, size, origin, folder));
     }
 
     private Source searchedPdf(URI download, String resultIndex) throws IOException {
@@ -163,7 +196,7 @@ final class Transfers {
 
     Library.Book save(Source source) throws IOException {
         Library.Book existing = library.find(source.origin());
-        if (existing != null) return existing;
+        if (existing != null) return library.rememberFolder(existing, source.folder());
         HttpURLConnection response = open(source.url());
         boolean pdf = false;
         try {
@@ -201,7 +234,7 @@ final class Transfers {
             }
             try (InputStream body = response.getInputStream()) {
                 return library.add(safeName(name), Library.mimeFor(name, mime), body,
-                    source.size() >= 0 ? source.size() : length, source.origin());
+                    source.size() >= 0 ? source.size() : length, source.origin(), source.folder());
             }
         } finally {
             response.disconnect();
