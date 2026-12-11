@@ -31,8 +31,6 @@ type State = {
   readingTotal?: number;
   downloadTotal?: number;
   shelfError?: boolean;
-  page?: number;
-  percent?: number;
   searchQuery?: string;
   searchItems?: SearchHit[];
   searchLoading?: boolean;
@@ -551,13 +549,6 @@ function App() {
       </If>
       <If when={isText() || isWeb()}>
         <Document style={{ flex: 1 }} />
-      </If>
-      <If when={isText()}>
-        <View style={{ alignItems: "center", paddingVertical: 7, backgroundColor: theme().paper }}>
-          <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: theme().muted }}>
-            {state().page ? `第 ${state().page} 页 · ${state().percent ?? 0}%` : ""}
-          </Text>
-        </View>
       </If>
       <If when={state().opening}>
         <Text accessibilityLiveRegion="polite" style={{

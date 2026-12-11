@@ -37,6 +37,8 @@ final class Library {
             int separator = path.lastIndexOf('/');
             return separator < 0 ? null : new Folder(instance, path.substring(0, Math.max(1, separator)));
         }
+
+        String name() { return path.equals("/") ? path : path.substring(path.lastIndexOf('/') + 1); }
     }
 
     static Comparator<String> filenameOrder() {

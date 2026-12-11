@@ -14,6 +14,8 @@ import android.webkit.JsResult;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -28,8 +30,13 @@ import java.net.URI;
 import java.util.function.BooleanSupplier;
 
 final class Browser extends WebView {
+    record ReaderInfo(String left, String right, String progress) {
+        static final ReaderInfo EMPTY = new ReaderInfo("", "", "");
+    }
+
     interface Host {
         void readerChanged(String mode);
+        void readerInfoChanged(ReaderInfo info);
         boolean openReaderLink(URI page);
         void pageCommitted(String route, boolean signedIn);
         void download(URI url);
@@ -44,6 +51,7 @@ final class Browser extends WebView {
     private final String controls;
     private boolean ink;
     private int navigationVersion;
+    private WebMessagePort readerInfoPort;
 
     Browser(MainActivity activity, Instance instance, String controls, Host host) {
         super(activity);
@@ -88,16 +96,51 @@ final class Browser extends WebView {
     private void applyControls(String page) {
         URI url = parse(page);
         if (url == null || !instance.sameOrigin(url)) return;
+        int navigation = navigationVersion;
         evaluateJavascript(controls + "\n", result -> {
-            if (!page.equals(getUrl())) return;
+            if (navigation != navigationVersion || !page.equals(getUrl())) return;
             evaluateJavascript("window.novelsAndroid?.setInk(" + ink + ")", null);
             try {
                 Object value = new JSONTokener(result).nextValue();
-                host.readerChanged(value instanceof String ? (String) value : "");
+                String mode = value instanceof String ? (String) value : "";
+                host.readerChanged(mode);
+                if (!mode.isEmpty() && readerInfoPort == null) connectReaderInfo(url);
             } catch (JSONException error) {
                 host.readerChanged("");
             }
         });
+    }
+
+    private void connectReaderInfo(URI page) {
+        WebMessagePort[] ports = createWebMessageChannel();
+        readerInfoPort = ports[0];
+        readerInfoPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+            @Override public void onMessage(WebMessagePort port, WebMessage message) {
+                String data = message.getData();
+                if (port != readerInfoPort || data == null || data.length() > 8192) return;
+                try {
+                    JSONObject info = new JSONObject(data);
+                    host.readerInfoChanged(new ReaderInfo(info.getString("left"), info.getString("right"),
+                        info.getString("progress")));
+                } catch (JSONException ignored) {
+                    // Ignore messages outside the three display fields.
+                }
+            }
+        });
+        postWebMessage(new WebMessage("novels-reader-info", new WebMessagePort[] {ports[1]}),
+            Uri.parse(page.resolve("/").toString()));
+    }
+
+    private void closeReaderInfo() {
+        if (readerInfoPort == null) return;
+        readerInfoPort.close();
+        readerInfoPort = null;
+    }
+
+    @Override public void destroy() {
+        navigationVersion++;
+        closeReaderInfo();
+        super.destroy();
     }
 
     // Read one readiness marker on the app's pending reader page.
@@ -192,6 +235,7 @@ final class Browser extends WebView {
 
         @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
             navigationVersion++;
+            closeReaderInfo();
             host.readerChanged("");
         }
 

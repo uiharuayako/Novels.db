@@ -7,164 +7,241 @@ import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
+import android.graphics.RectF;
 import android.os.BatteryManager;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.Space;
 import android.widget.TextClock;
+import android.widget.TextView;
 
-final class ReaderStatusBar extends FrameLayout {
+final class ReaderStatusBar extends LinearLayout {
+    private final TextView leftTitle;
+    private final TextView rightTitle;
+    private final Space titleGap;
+    private final LinearLayout footer;
     private final TextClock clock;
-    private final Indicators icons;
-    private final ConnectivityManager connectivity;
-    private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
-        @Override public void onCapabilitiesChanged(Network active, NetworkCapabilities capabilities) {
-            post(ReaderStatusBar.this::updateNetwork);
-        }
+    private final BatteryView batteryView;
+    private final TextView progress;
+    private int topInset;
+    private int bottomInset;
+    private int clearanceLeft;
+    private int clearanceRight;
 
-        @Override public void onLost(Network active) {
-            post(ReaderStatusBar.this::updateNetwork);
-        }
-    };
     private final BroadcastReceiver battery = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
             int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
-            icons.level = level >= 0 && scale > 0 ? Math.round(100f * level / scale) : -1;
             int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
-            icons.charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+            boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
                 || (status == BatteryManager.BATTERY_STATUS_FULL
                     && intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
-            icons.update();
+            float fraction = level >= 0 && scale > 0 ? Math.max(0f, Math.min(1f, (float) level / scale)) : -1f;
+            int percent = fraction >= 0f ? Math.round(100f * fraction) : -1;
+            batteryView.setBattery(fraction, charging);
+            batteryView.setContentDescription(percent < 0 ? "电量未知"
+                : "电量 " + percent + "%" + (charging ? "，正在充电" : ""));
         }
     };
 
     ReaderStatusBar(Context context) {
         super(context);
-        connectivity = context.getSystemService(ConnectivityManager.class);
-        setSideClearance(0, 0);
+        setGravity(Gravity.CENTER_VERTICAL);
+        setLayoutDirection(LAYOUT_DIRECTION_LTR);
+        leftTitle = label(Gravity.START, TextUtils.TruncateAt.END);
+        rightTitle = label(Gravity.END, TextUtils.TruncateAt.MIDDLE);
+        titleGap = new Space(context);
+        addView(leftTitle, new LayoutParams(0, -2, 2f));
+        addView(titleGap, new LayoutParams(dp(12), 1));
+        addView(rightTitle, new LayoutParams(0, -2, 1f));
+        setTitleClearance(0, 0, 0);
+
+        footer = new LinearLayout(context);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setLayoutDirection(LAYOUT_DIRECTION_LTR);
+        applyFooterPadding();
+
+        progress = label(Gravity.START, TextUtils.TruncateAt.END);
+        LayoutParams progressLayout = new LayoutParams(0, -2, 1f);
+        progressLayout.setMarginEnd(dp(12));
+        footer.addView(progress, progressLayout);
+
         clock = new TextClock(context);
-        clock.setTextSize(12);
-        addView(clock, new LayoutParams(-2, -2, Gravity.LEFT | Gravity.CENTER_VERTICAL));
-        icons = new Indicators(context);
-        addView(icons, new LayoutParams(dp(84), dp(16), Gravity.RIGHT | Gravity.CENTER_VERTICAL));
+        clock.setFormat24Hour("HH:mm");
+        clock.setFormat12Hour("HH:mm");
+        clock.setTextSize(11.5f);
+        clock.setSingleLine();
+        footer.addView(clock, new LayoutParams(-2, -2));
+
+        batteryView = new BatteryView(context);
+        LayoutParams batteryLayout = new LayoutParams(dp(20), dp(11));
+        batteryLayout.setMarginStart(dp(6));
+        footer.addView(batteryView, batteryLayout);
     }
 
-    int height() {
-        return Math.max(dp(26), Math.round(clock.getTextSize()) + dp(8));
+    private TextView label(int gravity, TextUtils.TruncateAt ellipsis) {
+        TextView label = new TextView(getContext());
+        label.setTextSize(11.5f);
+        label.setSingleLine();
+        label.setEllipsize(ellipsis);
+        label.setGravity(gravity);
+        return label;
     }
 
-    void setSideClearance(int left, int right) {
-        setPadding(dp(18) + left, 0, dp(18) + right, 0);
+    LinearLayout footer() { return footer; }
+
+    int height() { return Math.max(dp(26), Math.round(clock.getTextSize()) + dp(10)); }
+
+    int totalHeight() { return topInset + height(); }
+
+    int footerTotalHeight() { return bottomInset + height(); }
+
+    void setSystemInsets(int topPx, int bottomPx) {
+        int clampedTop = Math.max(0, topPx);
+        int clampedBottom = Math.max(0, bottomPx);
+        if (topInset != clampedTop) {
+            topInset = clampedTop;
+            applyHeaderPadding();
+        }
+        if (bottomInset != clampedBottom) {
+            bottomInset = clampedBottom;
+            applyFooterPadding();
+        }
+    }
+
+    void setTitleClearance(int left, int right, int gap) {
+        clearanceLeft = left;
+        clearanceRight = right;
+        applyHeaderPadding();
+        LayoutParams layout = (LayoutParams) titleGap.getLayoutParams();
+        int width = Math.max(dp(12), gap);
+        if (layout.width != width) {
+            layout.width = width;
+            titleGap.setLayoutParams(layout);
+        }
+    }
+
+    private void applyHeaderPadding() {
+        setPadding(dp(22) + clearanceLeft, topInset, dp(22) + clearanceRight, 0);
+    }
+
+    private void applyFooterPadding() {
+        footer.setPadding(dp(22), 0, dp(22), bottomInset);
+    }
+
+    void setReadingInfo(String left, String right, String position) {
+        if (!TextUtils.equals(leftTitle.getText(), left)) leftTitle.setText(left);
+        if (!TextUtils.equals(rightTitle.getText(), right)) rightTitle.setText(right);
+        if (!TextUtils.equals(progress.getText(), position)) progress.setText(position);
     }
 
     void setColors(int background, int foreground) {
+        setColors(background, foreground, false);
+    }
+
+    void setColors(int background, int foreground, boolean ink) {
         setBackgroundColor(background);
+        footer.setBackgroundColor(background);
+        leftTitle.setTextColor(foreground);
+        rightTitle.setTextColor(foreground);
         clock.setTextColor(foreground);
-        icons.paint.setColor(foreground);
-        icons.invalidate();
+        progress.setTextColor(foreground);
+        batteryView.setColor(foreground, background, ink);
     }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         getContext().registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        connectivity.registerDefaultNetworkCallback(network);
-        updateNetwork();
     }
 
     @Override protected void onDetachedFromWindow() {
-        connectivity.unregisterNetworkCallback(network);
         getContext().unregisterReceiver(battery);
         super.onDetachedFromWindow();
-    }
-
-    private void updateNetwork() {
-        NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
-        icons.wifi = capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-        icons.mobile = capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
-        icons.update();
     }
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private final class Indicators extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final class BatteryView extends View {
+        private final float dp;
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint boltPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF body = new RectF();
+        private final RectF fill = new RectF();
+        private final RectF cap = new RectF();
         private final Path bolt = new Path();
-        private int level = -1;
+        private float level = -1f;
         private boolean charging;
-        private boolean wifi;
-        private boolean mobile;
+        private int fgColor = 0xFF8E8E8C;
+        private int bgColor = 0xFFF6F5F3;
+        private boolean ink;
 
-        Indicators(Context context) {
+        BatteryView(Context context) {
             super(context);
-            paint.setTextSize(11);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-            bolt.moveTo(5, 1);
-            bolt.lineTo(0, 8);
-            bolt.lineTo(3, 8);
-            bolt.lineTo(2, 14);
-            bolt.lineTo(8, 6);
-            bolt.lineTo(4, 6);
-            bolt.close();
+            dp = context.getResources().getDisplayMetrics().density;
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(1.1f * dp);
+            fillPaint.setStyle(Paint.Style.FILL);
+            boltPaint.setStyle(Paint.Style.FILL);
         }
 
-        void update() {
-            String connection = wifi ? "Wi-Fi，" : mobile ? "移动网络，" : "";
-            setContentDescription(connection + (level < 0 ? "电量未知" : "电量 " + level + "%")
-                + (charging ? "，正在充电" : ""));
+        void setColor(int fg, int bg, boolean ink) {
+            this.fgColor = fg;
+            this.bgColor = bg;
+            this.ink = ink;
+            borderPaint.setColor(fg);
+            fillPaint.setColor(fg);
+            boltPaint.setColor(ink ? bg : 0xFF4CAF50);
+            invalidate();
+        }
+
+        void setBattery(float fraction, boolean charging) {
+            this.level = fraction;
+            this.charging = charging;
             invalidate();
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float scale = getResources().getDisplayMetrics().density;
-            canvas.save();
-            canvas.translate(getWidth(), getHeight() / 2f - 8 * scale);
-            canvas.scale(scale, scale);
-            float right = 0;
-            if (charging) {
-                canvas.translate(-8, 0);
-                canvas.drawPath(bolt, paint);
-                canvas.translate(8, 0);
-                right -= 12;
-            }
-            if (level >= 0) {
-                String percent = level + "%";
-                right -= paint.measureText(percent);
-                canvas.drawText(percent, right, 12, paint);
-                right -= 4;
+            float w = getWidth();
+            float h = getHeight();
+            float bw = w - 2.6f * dp;
+            float bh = 10.2f * dp;
+            float top = (h - bh) / 2f;
+            float r = 2.0f * dp;
+
+            body.set(0.6f * dp, top, bw, top + bh);
+            canvas.drawRoundRect(body, r, r, borderPaint);
+
+            // Terminal nub on right
+            float nubH = 4.0f * dp;
+            cap.set(bw + 0.6f * dp, (h - nubH) / 2f, bw + 2.0f * dp, (h + nubH) / 2f);
+            canvas.drawRoundRect(cap, 0.8f * dp, 0.8f * dp, fillPaint);
+
+            if (level >= 0f) {
+                float pad = 1.8f * dp;
+                float innerMaxW = Math.max(0f, body.width() - pad * 2f);
+                float fillW = Math.max(1.5f * dp, innerMaxW * level);
+                fill.set(body.left + pad, body.top + pad, body.left + pad + fillW, body.bottom - pad);
+                canvas.drawRoundRect(fill, 0.9f * dp, 0.9f * dp, fillPaint);
             }
 
-            canvas.drawRoundRect(right - 2, 6, right, 10, 0.6f, 0.6f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.15f);
-            canvas.drawRoundRect(right - 18, 3, right - 2, 13, 2, 2, paint);
-            paint.setStyle(Paint.Style.FILL);
-            if (level > 0) canvas.drawRect(right - 16, 5, right - 16 + 12 * level / 100f, 11, paint);
-            right -= 24;
-            if (wifi) {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1.35f);
-                for (int radius = 4; radius <= 10; radius += 3) {
-                    float center = right - 8;
-                    canvas.drawArc(center - radius, 14 - radius, center + radius, 14 + radius,
-                        225, 90, false, paint);
-                }
-                paint.setStyle(Paint.Style.FILL);
-                canvas.drawCircle(right - 8, 13, 1, paint);
-            } else if (mobile) {
-                for (int bar = 0; bar < 4; bar++) {
-                    float left = right - 15 + bar * 4;
-                    canvas.drawRoundRect(left, 10 - bar * 2, left + 2.5f, 13, 0.5f, 0.5f, paint);
-                }
+            if (charging) {
+                float cx = body.centerX();
+                float cy = body.centerY();
+                bolt.reset();
+                bolt.moveTo(cx + 0.8f * dp, cy - 3.6f * dp);
+                bolt.lineTo(cx - 2.2f * dp, cy + 0.4f * dp);
+                bolt.lineTo(cx - 0.1f * dp, cy + 0.4f * dp);
+                bolt.lineTo(cx - 0.8f * dp, cy + 3.6f * dp);
+                bolt.lineTo(cx + 2.2f * dp, cy - 0.4f * dp);
+                bolt.lineTo(cx + 0.1f * dp, cy - 0.4f * dp);
+                bolt.close();
+                canvas.drawPath(bolt, boltPaint);
             }
-            canvas.restore();
         }
     }
 }

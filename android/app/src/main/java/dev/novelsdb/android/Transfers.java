@@ -86,8 +86,11 @@ final class Transfers {
         return source == null ? book : library.rememberFolder(book, source.folder());
     }
 
-    Source following(Library.Book book) throws IOException, JSONException {
+    List<Source> siblings(Library.Book book) throws IOException, JSONException {
         String document = book.origin.document();
+        if (!Catalog.isDocument(document) || !instance.libraryKey().equals(book.origin.instance())) {
+            throw new Problem("无法在此实例定位当前书目。");
+        }
         JSONObject data = readJson(instance.base.resolve("api/reader/folder?resume=0&document_id=" + document));
         JSONArray items = data.getJSONArray("items");
         Source current = null;
@@ -99,16 +102,21 @@ final class Transfers {
             siblings.add(source);
         }
         if (current == null) throw new Problem("无法在实例目录中定位当前书目。");
-        library.rememberFolder(book, current.folder());
+        Library.Folder folder = current.folder();
+        library.rememberFolder(book, folder);
         if (data.optBoolean("truncated")) throw new Problem("实例目录清单不完整。");
-        Comparator<Source> order = Comparator.comparing(Source::name, Library.filenameOrder())
-            .thenComparing(source -> source.origin().document());
-        Source next = null;
-        for (Source source : siblings) {
-            if (current.folder().equals(source.folder()) && order.compare(source, current) > 0
-                    && (next == null || order.compare(source, next) < 0)) next = source;
+        siblings.removeIf(source -> !folder.equals(source.folder()));
+        siblings.sort(Comparator.comparing(Source::name, Library.filenameOrder())
+            .thenComparing(source -> source.origin().document()));
+        return siblings;
+    }
+
+    Source following(Library.Book book) throws IOException, JSONException {
+        List<Source> siblings = siblings(book);
+        for (int i = 0; i + 1 < siblings.size(); i++) {
+            if (book.origin.equals(siblings.get(i).origin())) return siblings.get(i + 1);
         }
-        return next;
+        return null;
     }
 
     private JSONObject readManifest(Uri endpoint) throws IOException, JSONException {
