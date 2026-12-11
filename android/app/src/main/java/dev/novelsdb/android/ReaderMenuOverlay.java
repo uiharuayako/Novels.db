@@ -35,6 +35,7 @@ final class ReaderMenuOverlay {
         boolean isCurrentPageBookmarked();
         void onShareBook();
         void onOpenToc(ReaderTocSheet sheet);
+        void onMenuClosed();
         boolean isInk();
         boolean isVolumePageKeys();
         boolean canGoNextChapterOrBook();
@@ -698,16 +699,22 @@ final class ReaderMenuOverlay {
         menuOpen = true;
         root.setVisibility(View.VISIBLE);
         if (host.isInk()) {
+            topWrap.setAlpha(1f);
+            bottomChrome.setAlpha(1f);
             topWrap.setTranslationY(0f);
             bottomChrome.setTranslationY(0f);
             return;
         }
+        topWrap.setAlpha(0f);
+        bottomChrome.setAlpha(0f);
         topWrap.post(() -> {
             topWrap.setTranslationY(-Math.max(dp(64), topWrap.getHeight()));
+            topWrap.setAlpha(1f);
             topWrap.animate().translationY(0f).setDuration(190).setInterpolator(new DecelerateInterpolator()).start();
         });
         bottomChrome.post(() -> {
             bottomChrome.setTranslationY(Math.max(dp(120), bottomChrome.getHeight()));
+            bottomChrome.setAlpha(1f);
             bottomChrome.animate().translationY(0f).setDuration(200).setInterpolator(new DecelerateInterpolator()).start();
         });
     }
@@ -736,6 +743,7 @@ final class ReaderMenuOverlay {
         if (tocSheet.isShowing()) tocSheet.dismiss();
         moreSheetOverlay.setVisibility(View.GONE);
         flipSheetOverlay.setVisibility(View.GONE);
+        host.onMenuClosed();
         if (host.isInk()) {
             root.setVisibility(View.GONE);
             return;

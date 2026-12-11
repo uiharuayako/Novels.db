@@ -1268,6 +1268,15 @@ public final class MainActivity extends Activity implements Browser.Host {
                 sheet.show(openBook.name, bookOutline, status, offset, readerStyle.bookmarks(openBook.id));
             }
 
+            @Override public void onMenuClosed() {
+                updateReadingOverlayState();
+                if (screen == Screen.TEXT) {
+                    int barBg = readerStyle.pageBg(ink);
+                    getWindow().setStatusBarColor(barBg);
+                    getWindow().setNavigationBarColor(barBg);
+                }
+            }
+
             @Override public boolean isInk() { return ink; }
             @Override public boolean isVolumePageKeys() { return volumePageKeys; }
 

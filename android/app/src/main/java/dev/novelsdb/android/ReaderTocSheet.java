@@ -205,12 +205,6 @@ final class ReaderTocSheet {
         listView.setVerticalScrollBarEnabled(false);
         listView.setAdapter(adapter);
         listView.setOnItemClickListener((parent, view, pos, id) -> onRowClicked(pos));
-        listView.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {}
-            @Override public void onScroll(AbsListView view, int first, int visible, int total) {
-                if (!draggingThumb) syncFastScrollThumb(first, visible, total);
-            }
-        });
         listContainer.addView(listView, new FrameLayout.LayoutParams(-1, -1));
 
         emptyNotice = new TextView(context);
@@ -237,6 +231,13 @@ final class ReaderTocSheet {
         FrameLayout.LayoutParams trackLp = new FrameLayout.LayoutParams(dp(28), -1);
         trackLp.gravity = Gravity.END;
         listContainer.addView(fastScrollTrack, trackLp);
+
+        listView.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {}
+            @Override public void onScroll(AbsListView view, int first, int visible, int total) {
+                if (!draggingThumb) syncFastScrollThumb(first, visible, total);
+            }
+        });
 
         sheet.addView(listContainer, new LinearLayout.LayoutParams(-1, 0, 1f));
         updateTheme(style, ink);
@@ -440,6 +441,7 @@ final class ReaderTocSheet {
     }
 
     private void syncFastScrollThumb(int first, int visible, int total) {
+        if (fastScrollTrack == null) return;
         if (total <= 0 || visible <= 0 || total <= visible) {
             fastScrollTrack.setVisibility(View.GONE);
             return;
