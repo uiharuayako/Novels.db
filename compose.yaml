@@ -11,6 +11,8 @@ services:
       - "${RECOLL_WEBUI_BIND:-127.0.0.1}:${RECOLL_WEBUI_PORT:-8080}:8080"
     environment:
       RECOLL_CONFDIR: /home/uiharu/.recoll-novel
+      RECOLL_WEBUI_LIBRARY_ROOTS: ${RECOLL_WEBUI_LIBRARY_ROOTS:-/mnt/share/migusuper/fastFolder/Novel}
+      RECOLL_WEBUI_INIT_DBDIR: /mnt/share/migusuper/fastFolder/re_index
       RECOLL_WEBUI_DB_PATH: /var/lib/recoll-webui/app.sqlite3
       RECOLL_TMPDIR: /tmp
       RECOLL_WEBUI_TRUSTED_PROXIES: ${RECOLL_WEBUI_TRUSTED_PROXIES:-}

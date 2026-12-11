@@ -16,7 +16,7 @@ final class ReaderStyle {
         COVER("左右覆盖"),
         SIMULATION("仿真翻页"),
         SLIDE("左右平移"),
-        SCROLL("上下翻页"),
+        SCROLL("上下滑动"),
         NONE("无动画");
 
         final String label;
@@ -61,10 +61,29 @@ final class ReaderStyle {
         }
     }
 
+    enum IndentMode {
+        AUTO("自动"),
+        FORCE("开启"),
+        OFF("关闭");
+
+        final String label;
+
+        IndentMode(String label) { this.label = label; }
+
+        static IndentMode fromName(String name) {
+            if (name != null) {
+                for (IndentMode mode : values()) {
+                    if (mode.name().equals(name)) return mode;
+                }
+            }
+            return AUTO;
+        }
+    }
+
     record PaperTheme(String name, int bg, int text, int muted, int highlightBg,
                       int highlightText, int swatch, boolean dark) {}
 
-    record SpacingPreset(float lineMult, float lineExtraDp, int hPadDp, int vPadDp) {}
+    record SpacingPreset(float lineMult, float lineExtraDp, float paraDp, int hPadDp, int vPadDp) {}
 
     record Bookmark(int offset, String chapter, String excerpt, long createdAt) {}
 
@@ -79,14 +98,22 @@ final class ReaderStyle {
     static final int DARK_THEME_INDEX = 4;
 
     static final SpacingPreset[] SPACINGS = {
-        new SpacingPreset(1.15f, 2f, 18, 8),
-        new SpacingPreset(1.32f, 4f, 22, 10),
-        new SpacingPreset(1.52f, 6f, 24, 12),
-        new SpacingPreset(1.75f, 8f, 26, 14)
+        new SpacingPreset(1.22f, 1f, 6f, 16, 8),
+        new SpacingPreset(1.42f, 2f, 12f, 22, 10),
+        new SpacingPreset(1.62f, 3f, 18f, 26, 12),
+        new SpacingPreset(1.85f, 4f, 24f, 30, 14)
     };
 
     static final int MIN_FONT_SIZE = 14;
     static final int MAX_FONT_SIZE = 32;
+    static final float MIN_LINE_MULT = 1.05f;
+    static final float MAX_LINE_MULT = 2.20f;
+    static final float MIN_PARA_DP = 0f;
+    static final float MAX_PARA_DP = 32f;
+    static final int MIN_VMARGIN_DP = 0;
+    static final int MAX_VMARGIN_DP = 44;
+    static final int MIN_HMARGIN_DP = 8;
+    static final int MAX_HMARGIN_DP = 44;
 
     private static final String KEY_THEME = "reader.theme";
     private static final String KEY_NIGHT = "reader.night";
@@ -97,6 +124,16 @@ final class ReaderStyle {
     private static final String KEY_SYS_BRIGHTNESS = "reader.sysBrightness";
     private static final String KEY_BRIGHTNESS = "reader.brightness";
     private static final String KEY_EYE_CARE = "reader.eyeCare";
+    private static final String KEY_AUTO_FORMAT = "reader.autoFormat";
+    private static final String KEY_INDENT_MODE = "reader.indentMode";
+    private static final String KEY_LINE_MULT = "reader.lineMult";
+    private static final String KEY_PARA_SPACING = "reader.paraSpacing";
+    private static final String KEY_TOP_MARGIN = "reader.topMargin";
+    private static final String KEY_BOTTOM_MARGIN = "reader.bottomMargin";
+    private static final String KEY_H_MARGIN = "reader.hMargin";
+    private static final String KEY_LEFT_TAP_NEXT = "reader.leftTapNext";
+    private static final String KEY_SHOW_TOP_BAR = "reader.showTopBar";
+    private static final String KEY_SHOW_BOTTOM_BAR = "reader.showBottomBar";
 
     private final SharedPreferences prefs;
     private int themeIndex;
@@ -108,21 +145,47 @@ final class ReaderStyle {
     private boolean systemBrightness;
     private float brightness;
     private boolean eyeCare;
+    private boolean autoFormat;
+    private IndentMode indentMode;
+    private float lineSpacingMult;
+    private float paragraphSpacingDp;
+    private int topMarginDp;
+    private int bottomMarginDp;
+    private int horizontalMarginDp;
+    private boolean leftTapNext;
+    private boolean showTopBar;
+    private boolean showBottomBar;
 
     ReaderStyle(SharedPreferences prefs) {
         this.prefs = prefs;
         themeIndex = clamp(prefs.getInt(KEY_THEME, 0), 0, DARK_THEME_INDEX - 1);
         nightMode = prefs.getBoolean(KEY_NIGHT, false);
         fontSize = clamp(prefs.getInt(KEY_FONT_SIZE, 20), MIN_FONT_SIZE, MAX_FONT_SIZE);
-        spacingIndex = clamp(prefs.getInt(KEY_SPACING, 1), 0, SPACINGS.length - 1);
+        int savedSpacing = prefs.getInt(KEY_SPACING, 1);
+        spacingIndex = savedSpacing < 0 ? -1 : clamp(savedSpacing, 0, SPACINGS.length - 1);
+        SpacingPreset fallback = SPACINGS[spacingIndex >= 0 ? spacingIndex : 1];
         fontChoice = FontChoice.fromName(prefs.getString(KEY_FONT, FontChoice.SYSTEM.name()));
         flipMode = FlipMode.fromName(prefs.getString(KEY_FLIP, FlipMode.COVER.name()));
         systemBrightness = prefs.getBoolean(KEY_SYS_BRIGHTNESS, true);
         brightness = Math.max(0.05f, Math.min(1.0f, prefs.getFloat(KEY_BRIGHTNESS, 0.5f)));
         eyeCare = prefs.getBoolean(KEY_EYE_CARE, false);
+        autoFormat = prefs.getBoolean(KEY_AUTO_FORMAT, true);
+        indentMode = IndentMode.fromName(prefs.getString(KEY_INDENT_MODE, IndentMode.AUTO.name()));
+        lineSpacingMult = clampFloat(prefs.getFloat(KEY_LINE_MULT, fallback.lineMult()), MIN_LINE_MULT, MAX_LINE_MULT);
+        paragraphSpacingDp = clampFloat(prefs.getFloat(KEY_PARA_SPACING, fallback.paraDp()), MIN_PARA_DP, MAX_PARA_DP);
+        topMarginDp = clamp(prefs.getInt(KEY_TOP_MARGIN, fallback.vPadDp()), MIN_VMARGIN_DP, MAX_VMARGIN_DP);
+        bottomMarginDp = clamp(prefs.getInt(KEY_BOTTOM_MARGIN, fallback.vPadDp()), MIN_VMARGIN_DP, MAX_VMARGIN_DP);
+        horizontalMarginDp = clamp(prefs.getInt(KEY_H_MARGIN, fallback.hPadDp()), MIN_HMARGIN_DP, MAX_HMARGIN_DP);
+        leftTapNext = prefs.getBoolean(KEY_LEFT_TAP_NEXT, false);
+        showTopBar = prefs.getBoolean(KEY_SHOW_TOP_BAR, true);
+        showBottomBar = prefs.getBoolean(KEY_SHOW_BOTTOM_BAR, true);
     }
 
     private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static float clampFloat(float value, float min, float max) {
         return Math.max(min, Math.min(max, value));
     }
 
@@ -130,12 +193,22 @@ final class ReaderStyle {
     boolean isNightMode() { return nightMode; }
     int fontSize() { return fontSize; }
     int spacingIndex() { return spacingIndex; }
-    SpacingPreset spacing() { return SPACINGS[spacingIndex]; }
+    SpacingPreset spacing() { return SPACINGS[spacingIndex >= 0 ? spacingIndex : 1]; }
     FontChoice fontChoice() { return fontChoice; }
     FlipMode flipMode() { return flipMode; }
     boolean systemBrightness() { return systemBrightness; }
     float brightness() { return brightness; }
     boolean eyeCare() { return eyeCare; }
+    boolean autoFormat() { return autoFormat; }
+    IndentMode indentMode() { return indentMode; }
+    float lineSpacingMult() { return lineSpacingMult; }
+    float paragraphSpacingDp() { return paragraphSpacingDp; }
+    int topMarginDp() { return topMarginDp; }
+    int bottomMarginDp() { return bottomMarginDp; }
+    int horizontalMarginDp() { return horizontalMarginDp; }
+    boolean leftTapNext() { return leftTapNext; }
+    boolean showTopBar() { return showTopBar; }
+    boolean showBottomBar() { return showBottomBar; }
 
     PaperTheme activeTheme() {
         return nightMode ? THEMES[DARK_THEME_INDEX] : THEMES[themeIndex];
@@ -166,9 +239,82 @@ final class ReaderStyle {
 
     void setSpacingIndex(int index) {
         int next = clamp(index, 0, SPACINGS.length - 1);
-        if (next == spacingIndex) return;
+        SpacingPreset preset = SPACINGS[next];
         spacingIndex = next;
-        prefs.edit().putInt(KEY_SPACING, spacingIndex).apply();
+        lineSpacingMult = preset.lineMult();
+        paragraphSpacingDp = preset.paraDp();
+        topMarginDp = preset.vPadDp();
+        bottomMarginDp = preset.vPadDp();
+        horizontalMarginDp = preset.hPadDp();
+        prefs.edit()
+            .putInt(KEY_SPACING, spacingIndex)
+            .putFloat(KEY_LINE_MULT, lineSpacingMult)
+            .putFloat(KEY_PARA_SPACING, paragraphSpacingDp)
+            .putInt(KEY_TOP_MARGIN, topMarginDp)
+            .putInt(KEY_BOTTOM_MARGIN, bottomMarginDp)
+            .putInt(KEY_H_MARGIN, horizontalMarginDp)
+            .apply();
+    }
+
+    void setAutoFormat(boolean enabled) {
+        autoFormat = enabled;
+        prefs.edit().putBoolean(KEY_AUTO_FORMAT, autoFormat).apply();
+    }
+
+    void setIndentMode(IndentMode mode) {
+        indentMode = mode == null ? IndentMode.AUTO : mode;
+        prefs.edit().putString(KEY_INDENT_MODE, indentMode.name()).apply();
+    }
+
+    void setLineSpacingMult(float mult) {
+        lineSpacingMult = clampFloat(mult, MIN_LINE_MULT, MAX_LINE_MULT);
+        spacingIndex = -1;
+        prefs.edit().putInt(KEY_SPACING, -1).putFloat(KEY_LINE_MULT, lineSpacingMult).apply();
+    }
+
+    void setParagraphSpacingDp(float dp) {
+        paragraphSpacingDp = clampFloat(dp, MIN_PARA_DP, MAX_PARA_DP);
+        spacingIndex = -1;
+        prefs.edit().putInt(KEY_SPACING, -1).putFloat(KEY_PARA_SPACING, paragraphSpacingDp).apply();
+    }
+
+    void setTopMarginDp(int dp) {
+        topMarginDp = clamp(dp, MIN_VMARGIN_DP, MAX_VMARGIN_DP);
+        spacingIndex = -1;
+        prefs.edit().putInt(KEY_SPACING, -1).putInt(KEY_TOP_MARGIN, topMarginDp).apply();
+    }
+
+    void setBottomMarginDp(int dp) {
+        bottomMarginDp = clamp(dp, MIN_VMARGIN_DP, MAX_VMARGIN_DP);
+        spacingIndex = -1;
+        prefs.edit().putInt(KEY_SPACING, -1).putInt(KEY_BOTTOM_MARGIN, bottomMarginDp).apply();
+    }
+
+    void setHorizontalMarginDp(int dp) {
+        horizontalMarginDp = clamp(dp, MIN_HMARGIN_DP, MAX_HMARGIN_DP);
+        spacingIndex = -1;
+        prefs.edit().putInt(KEY_SPACING, -1).putInt(KEY_H_MARGIN, horizontalMarginDp).apply();
+    }
+
+    void resetSpacingDefaults() {
+        setSpacingIndex(1);
+        setAutoFormat(true);
+        setIndentMode(IndentMode.AUTO);
+    }
+
+    void setLeftTapNext(boolean enabled) {
+        leftTapNext = enabled;
+        prefs.edit().putBoolean(KEY_LEFT_TAP_NEXT, leftTapNext).apply();
+    }
+
+    void setShowTopBar(boolean enabled) {
+        showTopBar = enabled;
+        prefs.edit().putBoolean(KEY_SHOW_TOP_BAR, showTopBar).apply();
+    }
+
+    void setShowBottomBar(boolean enabled) {
+        showBottomBar = enabled;
+        prefs.edit().putBoolean(KEY_SHOW_BOTTOM_BAR, showBottomBar).apply();
     }
 
     void cycleFont() {

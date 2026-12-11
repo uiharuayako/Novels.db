@@ -36,7 +36,7 @@ from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
 from webui_data import ApplicationData, MARKUP_FORMATS, json_response, request_json
 from shares import ShareLinks
 from file_browser import DirectoryPager, CursorExpired
-from index_refresh import IndexRefresh
+from index_refresh import IndexRefresh, effective_dbdir, explicit_config_param, index_absent
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 bottle.TEMPLATE_PATH.insert(0, os.path.join(APP_ROOT, 'views'))
@@ -197,11 +197,6 @@ _g_valid_filename_chars = "_-%s%s" % (string.ascii_letters, string.digits)
 def normalise_filename(fn):
     out = ''.join(c if c in _g_valid_filename_chars else "_" for c in fn)
     return out
-
-# We may need to get the "topdirs" value from other directories than our main one.
-def get_topdirs(confdir):
-    rclconf = rclconfig.RclConfig(confdir)
-    return rclconf.getConfParam('topdirs')
 
 # Environment fetch for the cases where we don't care if unset or null
 def safe_envget(varnm):
@@ -1285,24 +1280,9 @@ def scan_reader_folder(current_doc, config, root_dir=None):
         "count": len(items),
     }
 
-# Get the database directory from recoll.conf, defaults to confdir/xapiandb. Note
-# that this is available as getDbDir() from recoll 1.27 (2020)
 def get_dbdir(confdir):
-    confdir = os.path.expanduser(confdir)
-    rclconf = rclconfig.RclConfig(confdir)
-    try:
-        dbdir = rclconf.getDbDir()
-    except:
-        dbdir = rclconf.getConfParam('dbdir')
-        if not dbdir:
-            dbdir = 'xapiandb'
-        if not os.path.isabs(dbdir):
-            cachedir = rclconf.getConfParam('cachedir')
-            if not cachedir:
-                cachedir = confdir
-            dbdir = os.path.join(cachedir, dbdir)
     # recoll API expects bytes, not strings
-    return os.path.normpath(dbdir).encode(g_fscharset)
+    return os.fsencode(effective_dbdir(rclconfig.RclConfig(os.path.expanduser(confdir))))
 
 #}}}
 def commonpathprefix(paths):
@@ -1332,7 +1312,7 @@ def get_config():
     # get useful things from recoll.conf
     rclconf = rclconfig.RclConfig(envdir)
     config['confdir'] = rclconf.getConfDir()
-    topdirs = [os.path.expanduser(d) for d in shlex.split(rclconf.getConfParam('topdirs'))]
+    topdirs = [os.path.expanduser(d) for d in shlex.split(explicit_config_param(rclconf, 'topdirs') or '')]
     config['dirs'] = dict.fromkeys(topdirs, config['confdir'])
     config['commonprefix'] = commonpathprefix(topdirs)
     # add topdirs from extra config dirs
@@ -1340,8 +1320,8 @@ def get_config():
     if extraconfdirs:
         config['extraconfdirs'] = shlex.split(extraconfdirs)
         for e in config['extraconfdirs']:
-            config['dirs'].update(dict.fromkeys([os.path.expanduser(d) for d in
-                shlex.split(get_topdirs(e))],e))
+            roots = explicit_config_param(rclconfig.RclConfig(e), 'topdirs') or ''
+            config['dirs'].update(dict.fromkeys(map(os.path.expanduser, shlex.split(roots)), e))
         config['extradbs'] = list(map(get_dbdir, config['extraconfdirs']))
     else:
         config['extraconfdirs'] = None
@@ -1512,6 +1492,8 @@ def recoll_initsearch(q, config=None):
     if config['extradbs']:
         dbs.extend(config['extradbs'])
 
+    if index_absent(Path(os.fsdecode(get_dbdir(confdir))).resolve()):
+        bottle.abort(503, 'Recoll 索引尚未建立，搜索暂不可用。')
     db = recoll.connect(confdir, extra_dbs=dbs)
 
     # Compare to "None" because of the conv. to str done while setting from cookies
@@ -1916,9 +1898,9 @@ def file_browser_open():
     }), 303)
 
 
-LEADERBOARD_KINDS = {'files': '文件', 'folders': '文件夹'}
+LEADERBOARD_KINDS = {'folders': '文件夹', 'files': '文件'}
 LEADERBOARD_PERIODS = {'all': ('总榜', None), 'day': ('一日榜', 1), 'week': ('七日榜', 7)}
-LEADERBOARD_LIMIT = 100
+LEADERBOARD_LIMIT = 30
 
 
 def leaderboard_url(kind, period):
@@ -1928,7 +1910,7 @@ def leaderboard_url(kind, period):
 @bottle.route('/leaderboard')
 @bottle.view('leaderboard')
 def leaderboard():
-    kind = bottle.request.query.get('kind', 'files')
+    kind = bottle.request.query.get('kind', 'folders')
     period = bottle.request.query.get('period', 'all')
     if kind not in LEADERBOARD_KINDS or period not in LEADERBOARD_PERIODS:
         bottle.abort(400, '无效的排行榜筛选条件')
@@ -1978,6 +1960,7 @@ def leaderboard():
         rows = [dict(name=os.path.basename(path) or location(path), location=location(path),
                      reads=reads, url=file_browser_url(path), path=path)
                 for path, reads in folders.items()]
+    rows = [row for row in rows if row['reads'] >= 2]
     rows.sort(key=lambda row: (-row['reads'], row['name'].casefold(), row['path']))
     return dict(rows=rows[:LEADERBOARD_LIMIT],
                 kinds=[(label, leaderboard_url(key, period), key == kind)
@@ -3062,8 +3045,8 @@ def limit_wordlist_upload():
 
 
 def index_refresh():
-    confdir = get_config()['confdir']
-    return IndexRefresh(account_store.path, confdir, os.fsdecode(get_dbdir(confdir)))
+    config = get_config()
+    return IndexRefresh(account_store.path, config['confdir'], config['extraconfdirs'] or ())
 
 
 account_web.install(bottle.default_app(), account_store, callbacks={

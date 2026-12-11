@@ -63,7 +63,7 @@ def test_setup_never_opens_anonymous_routes(tmp_path):
 
 def test_all_private_legacy_and_new_routes_are_protected(store):
     client = make_app(store)
-    for path in ('/protected', '/reader', '/history', '/bookshelf', '/admin/users'):
+    for path in ('/protected', '/reader', '/history', '/history?tab=progress', '/bookshelf', '/admin/users'):
         result = client.get(path, status=302)
         assert urlsplit(result.location).path == '/login'
         assert result.headers['Cache-Control'] == 'no-store'
@@ -219,6 +219,51 @@ def test_history_and_session_ids_cannot_cross_accounts(store, users):
     client.post('/account/sessions/revoke', {'csrf': token, 'session_id': other_session['id']}, status=404)
     assert len(store.list_searches(admin['id'])['items']) == 1
     assert any(item['id'] == other_session['id'] for item in store.list_sessions(admin['id']))
+
+
+def test_history_overview_previews_both_categories_and_preserves_mounted_pagination(store, users):
+    uid = users[1]['id']
+    settings = store.get_settings(uid)
+    for index in range(21):
+        path = f'/books/{index}.txt'
+        book = store.register_document('library', 'file://' + path, path, title=f'Book {index}', format='txt')
+        store.open_reading(uid, book['id'], settings['reading_epoch'], settings['progress_epoch'])
+        query = {'query': f'Query {index}'}
+        event = store.begin_search(uid, query, {}, 'v1')
+        store.complete_search(uid, event, query, {}, 1)
+    client = make_app(store, '/library')
+    login(client)
+    overview = client.get('/history')
+    assert [card.get_text() for card in overview.html.select('[aria-labelledby=history-reading] li h3')] == [
+        'Book 20', 'Book 19', 'Book 18',
+    ]
+    assert [card.get_text() for card in overview.html.select('[aria-labelledby=history-search] li h3')] == [
+        'Query 20', 'Query 19', 'Query 18',
+    ]
+    for tab, first_title in (('reading', 'Book 0'), ('search', 'Query 0')):
+        first = client.get('/history?tab=' + tab)
+        assert len(first.html.select('.account-history-list li')) == 20
+        next_url = first.html.select_one('.account-pagination a')['href']
+        assert next_url.startswith(f'/library/history?tab={tab}&cursor=')
+        last = client.get(next_url.removeprefix('/library'))
+        assert [card.get_text() for card in last.html.select('.account-history-list li h3')] == [first_title]
+        assert not last.html.select('.account-pagination a')
+
+
+def test_history_labels_zero_small_and_normal_saved_progress(store, users):
+    uid = users[1]['id']
+    book = store.register_document('library', 'file:///books/book.txt', '/books/book.txt', format='txt')
+    settings = store.get_settings(uid)
+    store.open_reading(uid, book['id'], settings['reading_epoch'], settings['progress_epoch'])
+    client = make_app(store)
+    login(client)
+    for revision, (value, label) in enumerate([(0, '已读 0%'), (0.5, '已读 <1%'), (37.5, '已读 38%')]):
+        store.save_progress(uid, book['id'], {'chunkIndex': 0}, revision, 'tab', revision + 1,
+                            settings['progress_epoch'], progress=value)
+        for tab in ('reading', 'progress'):
+            page = client.get('/history?tab=' + tab)
+            assert page.html.select_one('.app-reading-progress span').get_text() == label
+            assert float(page.html.select_one('progress')['value']) == value
 
 
 def test_activity_pages_enforce_roles_and_show_existing_history(store, users):

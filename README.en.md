@@ -13,7 +13,7 @@
 
 **Novels.db (ND)** is based primarily on **[recoll-webui](https://framagit.org/medoc92/recollwebui)**, with [Recoll](https://www.recoll.org/) providing indexing and search. Remember a line of dialogue but not the title? Search the text, open the matching novel, save it to your bookshelf and resume where you left off.
 
-The project targets search and reading across very large novel libraries. Capacity and query performance depend on the collection, Recoll index and deployment resources. ND connects to an existing index; the operator manages document collection, index creation and updates.
+The project targets search and reading across very large novel libraries. Capacity and query performance depend on the collection, Recoll index and deployment resources. ND can use an existing index, and administrators can build and maintain an index from the web interface.
 
 ![Novels.db discovery page with full-text search, recent reading and novel recommendations](docs/images/discovery.png)
 
@@ -74,9 +74,9 @@ HTML, HTM, XHTML and Markdown files of 2 MiB or larger are split into cached sec
 
 ## Quick start
 
-**Docker Compose is recommended for production; NAS deployments can use Dockge.** The host needs Docker Engine, Compose and existing Recoll configuration, index and source documents. Host Python is not required. Native Python instructions are in [Developer setup](#developer-setup-native-python) below.
+**Docker Compose is recommended for production. NAS deployments can use Dockge.** The host needs Docker Engine, Compose and the original books. You can mount an existing Recoll configuration and index, or [build the index from the web interface](#manage-the-recoll-index-from-the-web-interface). Native Python instructions are in [Developer setup](#developer-setup-native-python).
 
-The container uses an existing index and supports optional incremental refresh from the web interface. The image uses Debian's Recoll and system Python, with the existing `requirements.txt` installed in a `--system-site-packages` virtual environment. It includes `7z` for CHM and LibreOffice Writer for Word previews. The default numeric identity is `1000:1000`. Choose a nonzero UID/GID with read access to mounted files.
+The image uses Debian's Recoll and system Python, with the existing `requirements.txt` installed in a `--system-site-packages` virtual environment. It includes `7z` for CHM and LibreOffice Writer for Word previews. The default numeric identity is `1000:1000`. Choose a nonzero UID/GID with read access to mounted files.
 
 ### 1. Prepare Docker / Dockge directories and configuration
 
@@ -88,7 +88,7 @@ install -d -m 755 "$STACK" "$STACK/recoll-config"
 cd "$STACK"
 ```
 
-Copy only **`recoll.conf`** from the source to `$STACK/recoll-config/`. If the deployment actually uses custom `fields`, `mimemap`, `mimeconf` or other configuration files, copy those files too. **Do not copy the whole Recoll configuration directory**: its index, `aspdict`, logs and backups are unnecessary. Mount the existing index directly. Other custom files referenced by the configuration must also be readable inside the container.
+For an existing library, copy **`recoll.conf`** to `$STACK/recoll-config/` along with any custom `fields`, `mimemap` or `mimeconf` files in use. Mount the existing index directly. Other custom files referenced by the configuration must also be readable inside the container. For a new library, start with empty configuration and index directories.
 
 The configuration and index mounts are read-only by default. The source documents and container root filesystem are read-only, and conversion caches use `/tmp`. SQLite, its `.secret`, `.registration.json` and lock files live together in a separate persistent **local filesystem directory, outside SMB/NFS storage**.
 
@@ -101,7 +101,7 @@ The following defaults use the existing smaller library. Keep the original VM ab
 | Recoll index | `/mnt/share/migusuper/fastFolder/re_index` | Same as target | `/mnt/migusuper/fastFolder/re_index` |
 | Application state | `/var/lib/recoll-webui` | Same as target | `/mnt/cache/appdata/recoll-webui/state` (local disk) |
 
-Preserve `topdirs = /mnt/share/migusuper/fastFolder/Novel` and `dbdir = /mnt/share/migusuper/fastFolder/re_index` in `recoll.conf`. Create `.env` in the stack directory:
+When reusing this library, preserve `topdirs = /mnt/share/migusuper/fastFolder/Novel` and `dbdir = /mnt/share/migusuper/fastFolder/re_index` in `recoll.conf`. Create `.env` in the stack directory:
 
 ```dotenv
 RECOLL_WEBUI_IMAGE=ghcr.io/uiharuayako/novels.db:latest
@@ -121,7 +121,7 @@ For other installations, adapt the source paths to actual storage; `state` must 
 # In the deployment host's administration terminal; match UID/GID to .env.
 install -d -o 1000 -g 1000 -m 700 /mnt/cache/appdata/recoll-webui/state
 chmod 755 "$STACK/recoll-config"
-chmod 644 "$STACK/recoll-config/recoll.conf"
+[ ! -f "$STACK/recoll-config/recoll.conf" ] || chmod 644 "$STACK/recoll-config/recoll.conf"
 docker compose config --quiet
 ```
 
@@ -144,13 +144,15 @@ docker compose up -d
 
 Initialization prompts for a 15–128 character password. On first login, change it and sign in again. Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/). Use a host reverse proxy or SSH tunnel for remote access, or set `RECOLL_WEBUI_BIND` to the host's LAN address for direct LAN access. For an HTTPS reverse proxy, set `RECOLL_WEBUI_TRUSTED_PROXIES` to the actual proxy addresses and `RECOLL_WEBUI_PROXY_SCHEME=https`. To upgrade, back up first, then run `docker compose stop webui`, `docker compose pull` and `docker compose up -d`. Recreating a container preserves the host's `state` directory.
 
-### Refresh Recoll from the web interface
+### Manage the Recoll index from the web interface
 
-Use the updated `compose.yaml`, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in the stack's `.env`, and run `docker compose up -d`. The container UID/GID needs write access to the Recoll configuration directory and the existing index. Recoll writes its lock and run status in the configuration directory.
+A NAS with an existing index can use it immediately. The Recoll configuration and index mounts are read-only by default. To enable web management, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in the stack's `.env`, run `docker compose up -d`, and grant the container UID/GID write access to both directories. The source books stay on read-only mounts.
 
-As an administrator, open **Recoll 索引 → 增量刷新索引** from the account menu. The background pass scans the primary library's `topdirs`, processes new, changed and moved files, reuses entries for unchanged files, and purges stale paths according to the Recoll configuration. If `idxnoautopurge` is enabled, disable it to purge old paths during refresh. The page shows the outcome.
+As an administrator, open **Recoll 索引** from the account menu. The page shows the scope and outcome of background jobs.
 
-To refresh one directory, enter its path or choose **刷新此目录的索引** in the file browser. The refresh reads documents in that directory and removes its stale file records. After moving whole directories, select **另外清理主文库中已不存在的目录记录** to remove records under vanished directories using filesystem path checks. Stale records for individual files moved out of still-existing directories outside the selected scope require separate cleanup.
+- **Initialize**. Create empty host directories for `RECOLL_CONFIG_SOURCE` and `RECOLL_INDEX_SOURCE`. With writes enabled, choose **初始化索引** and enter one absolute container library path per line. With an empty configuration, Recoll writes to the dedicated index mount. The default allowed library root is the Compose book mount. To add libraries, mount their directories read-only and set `RECOLL_WEBUI_LIBRARY_ROOTS` to a space-separated list of container roots, quoting any paths containing spaces.
+- **Refresh**. Leave the directory fields empty to refresh all configured `topdirs` according to Recoll settings such as `idxnoautopurge`. To rescan specific directories, enter one path per line. You can also prefill the first directory from the file browser. Scoped refreshes remove stale records inside the selected directories. After moving entire directories, the optional cleanup removes stale records under missing directories across the library.
+- **Delete**. Confirm to remove the main index data. The source books, Recoll settings, account data and separate indexes are retained. Search is unavailable until an administrator explicitly initializes again. The configuration's existing `dbdir` remains in effect.
 
 ### Migration, backup and restore
 
@@ -213,7 +215,7 @@ For Dockge, also change `RECOLL_WEBUI_IMAGE` in the stack's `.env` to `recoll-we
 
 ## Developer setup (native Python)
 
-Use this section for development and debugging; production deployments should follow the Docker workflow above. Requirements are Linux, Python 3 and system-installed Recoll Python bindings. Recoll is a system dependency, not a pip package; the interpreter must be able to import its system extensions. Reuse existing configuration and indexes: **do not rebuild an existing index**. If no index exists, create one for a separate test library using the [operations guide](docs/operations.rst). Operators still manage index updates separately.
+Use this section for development and debugging. Production deployments should follow the Docker workflow above. Requirements are Linux, Python 3 and system-installed Recoll Python bindings. The interpreter must be able to import the system extensions. See the [operations guide](docs/operations.rst) for first-time setup.
 
 ```bash
 git clone https://github.com/uiharuayako/Novels.db.git

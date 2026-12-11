@@ -34,6 +34,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebSettings;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -54,6 +55,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -103,6 +105,8 @@ public final class MainActivity extends Activity implements Browser.Host {
     private OnlineRead webRead;
     private OnlineRead watchedWebRead;
     private ReadingLog reading;
+    private ShelfGroups shelfGroups;
+    private String currentShelfGroupId;
     private List<Library.Book> shelfBooks = Collections.emptyList();
     private boolean shelfError;
     private boolean recoveringFolders;
@@ -124,6 +128,9 @@ public final class MainActivity extends Activity implements Browser.Host {
     private String opening = "";
 
     private Library.Book openBook;
+    private String rawBookText;
+    private boolean openBookMarkdown;
+    private TextFormatter.Formatted formattedText;
     private TextPages pages;
     private ReaderPageView textPage;
     private ReaderPanel readerPanel;
@@ -146,6 +153,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         prefs = getSharedPreferences("reader", MODE_PRIVATE);
         readerStyle = new ReaderStyle(prefs);
         reading = new ReadingLog(prefs);
+        shelfGroups = new ShelfGroups(this);
         library = new Library(this);
         if (!libraryInitialized) {
             try {
@@ -326,6 +334,30 @@ public final class MainActivity extends Activity implements Browser.Host {
             withBook(data, this::bookActions);
             reply.resolve(null);
         });
+        shell.handle("novels.openShelfGroup", (data, reply) -> {
+            if (data instanceof String id) {
+                currentShelfGroupId = id.isEmpty() ? null : id;
+                publish();
+            }
+            reply.resolve(null);
+        });
+        shell.handle("novels.createShelfGroup", (data, reply) -> {
+            promptCreateShelfGroup(null, null, null, null);
+            reply.resolve(null);
+        });
+        shell.handle("novels.shelfSort", (data, reply) -> {
+            showShelfSortDialog();
+            reply.resolve(null);
+        });
+        shell.handle("novels.shelfItemMenu", (data, reply) -> {
+            handleShelfItemMenu(data);
+            reply.resolve(null);
+        });
+        shell.handle("novels.shelfGroupMenu", (data, reply) -> {
+            if (currentShelfGroupId != null) showGroupMenu(currentShelfGroupId);
+            reply.resolve(null);
+        });
+        shell.handle("novels.shelfBatchAction", (data, reply) -> handleShelfBatchAction(data, reply));
     }
 
     private void navigate(String target) {
@@ -412,26 +444,528 @@ public final class MainActivity extends Activity implements Browser.Host {
         return rows;
     }
 
-    private List<Map<String, Object>> shelfFolderRows() {
-        Map<Library.Folder, List<Library.Book>> groups = new LinkedHashMap<>();
+    private record ShelfItem(String key, Library.Folder folder, List<Library.Book> books,
+                             Library.Book lastBook, String folderName, String folderPath,
+                             String lastFileName, String title, String format,
+                             float progress, long opened) {}
+
+    private Map<String, ShelfItem> buildShelfItems() {
+        Map<String, List<Library.Book>> grouped = new LinkedHashMap<>();
+        Map<String, Library.Folder> folderByKey = new HashMap<>();
         for (Library.Book book : shelfBooks) {
-            groups.computeIfAbsent(book.folder, key -> new ArrayList<>()).add(book);
+            String key = book.folder != null
+                ? "folder:" + Uri.encode(book.folder.instance()) + ":" + book.folder.path()
+                : "book:" + book.id;
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(book);
+            if (book.folder != null) folderByKey.putIfAbsent(key, book.folder);
         }
         Comparator<Library.Book> byName = Library.bookOrder();
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (var entry : groups.entrySet()) {
-            Library.Folder folder = entry.getKey();
+        Map<String, ShelfItem> items = new LinkedHashMap<>();
+        for (Map.Entry<String, List<Library.Book>> entry : grouped.entrySet()) {
+            String key = entry.getKey();
             List<Library.Book> books = entry.getValue();
             books.sort(byName);
-            String path = folder == null ? "" : folder.path();
+            Library.Folder folder = folderByKey.get(key);
+            Library.Book lastBook = books.get(0);
+            long maxOpened = reading.lastOpened(lastBook);
+            for (Library.Book b : books) {
+                long t = reading.lastOpened(b);
+                if (t > maxOpened) {
+                    maxOpened = t;
+                    lastBook = b;
+                }
+            }
+            String folderName = folder == null ? "未归类" : folder.name();
+            String folderPath = folder == null ? "" : folder.path();
+            String title = folder == null ? lastBook.name : folder.name();
+            String ext = Library.extension(lastBook.name).toUpperCase(Locale.ROOT);
+            String format = ext.isEmpty() ? "DOC" : ext;
+            float progress = prefs.getFloat("progress:" + lastBook.id, -1f);
+            items.put(key, new ShelfItem(key, folder, books, lastBook, folderName, folderPath,
+                lastBook.name, title, format, progress, maxOpened));
+        }
+        return items;
+    }
+
+    private List<Map<String, Object>> shelfEntriesState(Map<String, ShelfItem> itemsMap) {
+        if (currentShelfGroupId != null && shelfGroups.get(currentShelfGroupId) == null) {
+            currentShelfGroupId = null;
+        }
+        Map<String, ShelfGroups.PreviewTile> itemPreviews = new LinkedHashMap<>();
+        for (ShelfItem item : itemsMap.values()) {
+            itemPreviews.put(item.key(), new ShelfGroups.PreviewTile(
+                "book", item.title(), item.lastFileName(), item.format()));
+        }
+
+        String sortMode = shelfGroups.sortMode();
+        Comparator<String> nameOrder = Library.filenameOrder();
+        List<ShelfGroups.Group> childGroups = shelfGroups.childGroups(currentShelfGroupId);
+        List<String> directItemKeys = shelfGroups.directItemKeys(currentShelfGroupId, itemsMap.keySet());
+
+        record SortEntry(boolean isGroup, boolean pinned, long recency, String title, Map<String, Object> payload) {}
+        List<SortEntry> combined = new ArrayList<>();
+
+        for (ShelfGroups.Group g : childGroups) {
+            boolean pinned = shelfGroups.isPinned("group:" + g.id());
+            int count = shelfGroups.countRecursiveItems(g.id(), itemsMap.keySet());
+            int subCount = shelfGroups.countDirectSubgroups(g.id());
+            List<ShelfGroups.PreviewTile> previews = shelfGroups.collectPreviews(g.id(), itemPreviews, 4);
+            List<Map<String, Object>> previewList = new ArrayList<>();
+            for (ShelfGroups.PreviewTile tile : previews) {
+                Map<String, Object> pm = new HashMap<>();
+                pm.put("kind", tile.kind());
+                pm.put("title", tile.title());
+                pm.put("subtitle", tile.subtitle());
+                pm.put("format", tile.format());
+                previewList.add(pm);
+            }
             Map<String, Object> row = new HashMap<>();
-            row.put("id", folder == null ? "" : Uri.encode(folder.instance()) + ":" + path);
-            row.put("name", folder == null ? "未归类" : folder.name());
-            row.put("detail", path);
-            row.put("books", bookRows(books));
+            row.put("kind", "group");
+            row.put("id", g.id());
+            row.put("name", g.name());
+            row.put("pinned", pinned);
+            row.put("itemCount", count);
+            row.put("subgroupCount", subCount);
+            row.put("previews", previewList);
+            combined.add(new SortEntry(true, pinned, g.createdAt(), g.name(), row));
+        }
+
+        for (String key : directItemKeys) {
+            ShelfItem item = itemsMap.get(key);
+            if (item == null) continue;
+            boolean pinned = shelfGroups.isPinned("item:" + item.key());
+            Map<String, Object> row = new HashMap<>();
+            row.put("kind", "book");
+            row.put("key", item.key());
+            row.put("openBookId", item.lastBook().id);
+            row.put("title", item.title());
+            row.put("folderName", item.folderName());
+            row.put("lastFileName", item.lastFileName());
+            row.put("format", item.format());
+            row.put("bookCount", item.books().size());
+            row.put("progress", item.progress());
+            row.put("opened", item.opened());
+            row.put("pinned", pinned);
+            row.put("detail", item.folderPath());
+            combined.add(new SortEntry(false, pinned, item.opened(), item.title(), row));
+        }
+
+        combined.sort((a, b) -> {
+            if (a.pinned() != b.pinned()) return a.pinned() ? -1 : 1;
+            if (a.isGroup() != b.isGroup()) return a.isGroup() ? -1 : 1;
+            if ("name".equals(sortMode)) {
+                return nameOrder.compare(a.title(), b.title());
+            }
+            int cmp = Long.compare(b.recency(), a.recency());
+            return cmp != 0 ? cmp : nameOrder.compare(a.title(), b.title());
+        });
+
+        List<Map<String, Object>> result = new ArrayList<>(combined.size());
+        for (SortEntry entry : combined) result.add(entry.payload());
+        return result;
+    }
+
+    private List<Map<String, String>> shelfCrumbRows() {
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (ShelfGroups.Crumb crumb : shelfGroups.breadcrumbs(currentShelfGroupId)) {
+            Map<String, String> row = new HashMap<>();
+            row.put("id", crumb.id());
+            row.put("name", crumb.name());
             rows.add(row);
         }
         return rows;
+    }
+
+    private void promptCreateShelfGroup(String parentId, List<String> moveGroupIds,
+                                        List<String> moveItemKeys, com.longbridge.nsh.NshHostReply reply) {
+        EditText input = new EditText(this);
+        input.setHint("输入文件夹名称");
+        input.setSingleLine(true);
+        int pad = dp(20);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, dp(10), pad, 0);
+        box.addView(input, new FrameLayout.LayoutParams(-1, -2));
+
+        boolean[] resolved = {false};
+        AlertDialog dialog = dialog().setTitle("新建文件夹")
+            .setView(box)
+            .setNegativeButton("取消", (d, w) -> {
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(false);
+                }
+            })
+            .setPositiveButton("确定", (d, w) -> {
+                String name = input.getText().toString().trim();
+                if (name.isEmpty()) {
+                    message("请输入文件夹名称。");
+                    if (reply != null && !resolved[0]) {
+                        resolved[0] = true;
+                        reply.resolve(false);
+                    }
+                    return;
+                }
+                ShelfGroups.Group created = shelfGroups.createGroup(name, parentId == null ? currentShelfGroupId : parentId);
+                if (created != null && ((moveGroupIds != null && !moveGroupIds.isEmpty())
+                        || (moveItemKeys != null && !moveItemKeys.isEmpty()))) {
+                    shelfGroups.moveBatch(moveGroupIds, moveItemKeys, created.id());
+                }
+                publish();
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(created != null);
+                }
+            })
+            .create();
+        dialog.setOnCancelListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.setOnDismissListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.show();
+    }
+
+    private void promptRenameGroup(String groupId, com.longbridge.nsh.NshHostReply reply) {
+        ShelfGroups.Group group = shelfGroups.get(groupId);
+        if (group == null) {
+            if (reply != null) reply.resolve(false);
+            return;
+        }
+        EditText input = new EditText(this);
+        input.setText(group.name());
+        input.setSelection(group.name().length());
+        input.setSingleLine(true);
+        int pad = dp(20);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, dp(10), pad, 0);
+        box.addView(input, new FrameLayout.LayoutParams(-1, -2));
+
+        boolean[] resolved = {false};
+        AlertDialog dialog = dialog().setTitle("重命名文件夹")
+            .setView(box)
+            .setNegativeButton("取消", (d, w) -> {
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(false);
+                }
+            })
+            .setPositiveButton("确定", (d, w) -> {
+                boolean ok = shelfGroups.renameGroup(groupId, input.getText().toString());
+                if (!ok) message("文件夹名称不能为空。");
+                publish();
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(ok);
+                }
+            })
+            .create();
+        dialog.setOnCancelListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.setOnDismissListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.show();
+    }
+
+    private void showMoveToFolderDialog(List<String> groupIds, List<String> itemKeys,
+                                        com.longbridge.nsh.NshHostReply reply) {
+        Set<String> excluded = groupIds == null ? Collections.emptySet() : new HashSet<>(groupIds);
+        List<ShelfGroups.TreeOption> options = shelfGroups.treeOptions(excluded);
+        String[] labels = new String[options.size()];
+        for (int i = 0; i < options.size(); i++) {
+            ShelfGroups.TreeOption opt = options.get(i);
+            if (opt.depth() == 0) {
+                labels[i] = opt.name();
+            } else {
+                StringBuilder sb = new StringBuilder();
+                for (int d = 1; d < opt.depth(); d++) sb.append("    ");
+                sb.append("└─ ").append(opt.name());
+                labels[i] = sb.toString();
+            }
+        }
+        boolean[] resolved = {false};
+        AlertDialog dialog = dialog().setTitle("移动至本地文件夹")
+            .setItems(labels, (d, idx) -> {
+                shelfGroups.moveBatch(groupIds, itemKeys, options.get(idx).id());
+                publish();
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(true);
+                }
+            })
+            .setNeutralButton("+ 新建文件夹", (d, w) -> {
+                resolved[0] = true;
+                promptCreateShelfGroup(currentShelfGroupId, groupIds, itemKeys, reply);
+            })
+            .setNegativeButton("取消", (d, w) -> {
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(false);
+                }
+            })
+            .create();
+        dialog.setOnCancelListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.setOnDismissListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.show();
+    }
+
+    private void showShelfSortDialog() {
+        String[] labels = {"最近阅读", "按名称排序"};
+        int checked = "name".equals(shelfGroups.sortMode()) ? 1 : 0;
+        dialog().setTitle("书架排序")
+            .setSingleChoiceItems(labels, checked, (d, idx) -> {
+                shelfGroups.setSortMode(idx == 1 ? "name" : "recent");
+                d.dismiss();
+                publish();
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void handleShelfItemMenu(Object data) {
+        if (!(data instanceof Map<?, ?> map)) return;
+        Object kindObj = map.get("kind");
+        if (!(kindObj instanceof String kind)) return;
+        if ("group".equals(kind) && map.get("id") instanceof String gid) {
+            showGroupMenu(gid);
+        } else if ("book".equals(kind) && map.get("key") instanceof String key) {
+            ShelfItem item = buildShelfItems().get(key);
+            if (item == null) return;
+            boolean isPinned = shelfGroups.isPinned("item:" + key);
+            String[] actions = {
+                "继续阅读 (" + item.lastFileName() + ")",
+                "查看文件夹内文件 (" + item.books().size() + "本)",
+                "移动至本地文件夹",
+                isPinned ? "取消置顶" : "置顶",
+                "管理当前文件"
+            };
+            dialog().setTitle(item.title()).setItems(actions, (d, idx) -> {
+                switch (idx) {
+                    case 0 -> openSaved(item.lastBook());
+                    case 1 -> showShelfFolderBooksDialog(item);
+                    case 2 -> showMoveToFolderDialog(null, Collections.singletonList(key), null);
+                    case 3 -> { shelfGroups.togglePin("item:" + key); publish(); }
+                    case 4 -> bookActions(item.lastBook());
+                    default -> { }
+                }
+            }).setNegativeButton("关闭", null).show();
+        }
+    }
+
+    private void showShelfFolderBooksDialog(ShelfItem item) {
+        List<Library.Book> books = item.books();
+        String[] labels = new String[books.size()];
+        for (int i = 0; i < books.size(); i++) {
+            Library.Book b = books.get(i);
+            float p = prefs.getFloat("progress:" + b.id, -1f);
+            String tag = b.id.equals(item.lastBook().id) ? " [上次阅读]" : "";
+            String prog = p >= 0f ? String.format(Locale.US, " · %.1f%%", p) : "";
+            labels[i] = b.name + tag + prog;
+        }
+        dialog().setTitle(item.title())
+            .setItems(labels, (d, idx) -> openSaved(books.get(idx)))
+            .setNeutralButton("管理文件", (d, w) -> {
+                dialog().setTitle("选择要管理的文件")
+                    .setItems(labels, (d2, idx2) -> bookActions(books.get(idx2)))
+                    .setNegativeButton("取消", null)
+                    .show();
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+
+    private void showGroupMenu(String groupId) {
+        ShelfGroups.Group group = shelfGroups.get(groupId);
+        if (group == null) return;
+        boolean inside = groupId.equals(currentShelfGroupId);
+        boolean isPinned = shelfGroups.isPinned("group:" + groupId);
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        if (!inside) {
+            labels.add("打开文件夹");
+            actions.add(() -> { currentShelfGroupId = groupId; publish(); });
+        }
+        labels.add("在此新建子文件夹");
+        actions.add(() -> promptCreateShelfGroup(groupId, null, null, null));
+        labels.add("重命名文件夹");
+        actions.add(() -> promptRenameGroup(groupId, null));
+        labels.add("移动至其他文件夹");
+        actions.add(() -> showMoveToFolderDialog(Collections.singletonList(groupId), null, null));
+        if (!inside) {
+            labels.add(isPinned ? "取消置顶" : "置顶");
+            actions.add(() -> { shelfGroups.togglePin("group:" + groupId); publish(); });
+        }
+        labels.add("解散文件夹（保留书籍）");
+        actions.add(() -> confirmDissolveGroups(Collections.singletonList(groupId), null));
+
+        dialog().setTitle(group.name())
+            .setItems(labels.toArray(new String[0]), (d, idx) -> actions.get(idx).run())
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+
+    private void confirmDissolveGroups(List<String> groupIds, com.longbridge.nsh.NshHostReply reply) {
+        boolean[] resolved = {false};
+        AlertDialog dialog = dialog().setTitle("解散文件夹？")
+            .setMessage("仅移除本地文件夹分组，文件夹内的书籍和子分组会保留并移至上一级。")
+            .setNegativeButton("取消", (d, w) -> {
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(false);
+                }
+            })
+            .setPositiveButton("解散", (d, w) -> {
+                for (String gid : groupIds) {
+                    if (gid.equals(currentShelfGroupId)) {
+                        ShelfGroups.Group g = shelfGroups.get(gid);
+                        currentShelfGroupId = g == null ? null : g.parentId();
+                    }
+                    shelfGroups.deleteGroup(gid);
+                }
+                publish();
+                if (reply != null && !resolved[0]) {
+                    resolved[0] = true;
+                    reply.resolve(true);
+                }
+            })
+            .create();
+        dialog.setOnCancelListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.setOnDismissListener(d -> {
+            if (reply != null && !resolved[0]) {
+                resolved[0] = true;
+                reply.resolve(false);
+            }
+        });
+        dialog.show();
+    }
+
+    private static List<String> stringListFromMap(Map<?, ?> map, String key) {
+        List<String> out = new ArrayList<>();
+        Object raw = map.get(key);
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof String s && !s.isEmpty()) out.add(s);
+            }
+        }
+        return out;
+    }
+
+    private void handleShelfBatchAction(Object data, com.longbridge.nsh.NshHostReply reply) {
+        if (!(data instanceof Map<?, ?> map) || !(map.get("action") instanceof String action)) {
+            reply.resolve(false);
+            return;
+        }
+        List<String> groupIds = stringListFromMap(map, "groupIds");
+        List<String> itemKeys = stringListFromMap(map, "itemKeys");
+        switch (action) {
+            case "pin" -> {
+                for (String gid : groupIds) shelfGroups.togglePin("group:" + gid);
+                for (String key : itemKeys) shelfGroups.togglePin("item:" + key);
+                publish();
+                reply.resolve(true);
+            }
+            case "move" -> showMoveToFolderDialog(groupIds, itemKeys, reply);
+            case "newGroup" -> promptCreateShelfGroup(currentShelfGroupId, groupIds, itemKeys, reply);
+            case "rename" -> {
+                if (groupIds.size() == 1 && itemKeys.isEmpty()) {
+                    promptRenameGroup(groupIds.get(0), reply);
+                } else {
+                    reply.resolve(false);
+                }
+            }
+            case "delete" -> {
+                if (itemKeys.isEmpty() && !groupIds.isEmpty()) {
+                    confirmDissolveGroups(groupIds, reply);
+                } else if (!itemKeys.isEmpty()) {
+                    Map<String, ShelfItem> items = buildShelfItems();
+                    List<Library.Book> toDelete = new ArrayList<>();
+                    for (String key : itemKeys) {
+                        ShelfItem item = items.get(key);
+                        if (item != null) toDelete.addAll(item.books());
+                    }
+                    if (toDelete.isEmpty()) {
+                        for (String gid : groupIds) shelfGroups.deleteGroup(gid);
+                        publish();
+                        reply.resolve(true);
+                        return;
+                    }
+                    String msg = "将删除选中的 " + toDelete.size() + " 个已下载原件"
+                        + (groupIds.isEmpty() ? "。" : "，并解散选中的 " + groupIds.size() + " 个本地文件夹。");
+                    boolean[] resolved = {false};
+                    AlertDialog dialog = dialog().setTitle("删除下载？")
+                        .setMessage(msg)
+                        .setNegativeButton("取消", (d, w) -> {
+                            if (!resolved[0]) {
+                                resolved[0] = true;
+                                reply.resolve(false);
+                            }
+                        })
+                        .setPositiveButton("删除", (d, w) -> {
+                            for (Library.Book book : toDelete) {
+                                try {
+                                    library.delete(book);
+                                    revokeUriPermission(book.uri(this), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    prefs.edit().remove("position:" + book.id).remove("progress:" + book.id).apply();
+                                    reading.remove(book);
+                                } catch (IOException ignored) { }
+                            }
+                            for (String gid : groupIds) shelfGroups.deleteGroup(gid);
+                            loadShelf();
+                            publish();
+                            if (!resolved[0]) {
+                                resolved[0] = true;
+                                reply.resolve(true);
+                            }
+                        })
+                        .create();
+                    dialog.setOnCancelListener(d -> {
+                        if (!resolved[0]) {
+                            resolved[0] = true;
+                            reply.resolve(false);
+                        }
+                    });
+                    dialog.setOnDismissListener(d -> {
+                        if (!resolved[0]) {
+                            resolved[0] = true;
+                            reply.resolve(false);
+                        }
+                    });
+                    dialog.show();
+                } else {
+                    reply.resolve(false);
+                }
+            }
+            default -> reply.resolve(false);
+        }
     }
 
     private Map<String, Object> shellState() {
@@ -466,7 +1000,16 @@ public final class MainActivity extends Activity implements Browser.Host {
                 }
             }
             case SHELF -> {
-                state.put("shelfFolders", shelfFolderRows());
+                Map<String, ShelfItem> items = buildShelfItems();
+                ShelfGroups.Group current = currentShelfGroupId == null ? null : shelfGroups.get(currentShelfGroupId);
+                if (currentShelfGroupId != null && current == null) currentShelfGroupId = null;
+                state.put("shelfGroupId", currentShelfGroupId == null ? "" : currentShelfGroupId);
+                state.put("shelfGroupName", current == null ? "" : current.name());
+                state.put("shelfCrumbs", shelfCrumbRows());
+                state.put("shelfSort", shelfGroups.sortMode());
+                state.put("shelfEntries", shelfEntriesState(items));
+                state.put("shelfTotalBooks", shelfBooks.size());
+                state.put("readingTotal", reading.total());
                 state.put("shelfError", shelfError);
             }
             case HISTORY, ANALYSIS -> {
@@ -502,7 +1045,10 @@ public final class MainActivity extends Activity implements Browser.Host {
             footerLayout.height = bottomHeight;
             readerStatus.footer().setLayoutParams(footerLayout);
         }
-        setReaderMargins(topHeight, bottomHeight);
+        boolean textReading = !settingsOpen && screen == Screen.TEXT;
+        setReaderMargins(
+            (!textReading || readerStyle.showTopBar()) ? topHeight : systemTopInset,
+            (!textReading || readerStyle.showBottomBar()) ? bottomHeight : systemBottomInset);
 
         Rect camera = insets.getDisplayCutout() == null ? new Rect() : insets.getDisplayCutout().getBoundingRectTop();
         int leftEdge = root.getPaddingLeft();
@@ -534,7 +1080,10 @@ public final class MainActivity extends Activity implements Browser.Host {
             if (readingNow) {
                 readerStatus.setSystemInsets(systemTopInset, systemBottomInset);
                 readerOverlay.setSystemInsets(systemTopInset, systemBottomInset);
-                setReaderMargins(readerStatus.totalHeight(), readerStatus.footerTotalHeight());
+                boolean textReading = !settingsOpen && screen == Screen.TEXT;
+                setReaderMargins(
+                    (!textReading || readerStyle.showTopBar()) ? readerStatus.totalHeight() : systemTopInset,
+                    (!textReading || readerStyle.showBottomBar()) ? readerStatus.footerTotalHeight() : systemBottomInset);
                 root.addView(readerStatus, new FrameLayout.LayoutParams(-1, readerStatus.totalHeight(), Gravity.TOP));
                 root.addView(readerStatus.footer(), new FrameLayout.LayoutParams(-1, readerStatus.footerTotalHeight(), Gravity.BOTTOM));
                 root.addView(eyeCareOverlay, new FrameLayout.LayoutParams(-1, -1));
@@ -559,6 +1108,15 @@ public final class MainActivity extends Activity implements Browser.Host {
     private void updateReadingOverlayState() {
         boolean textReading = !settingsOpen && screen == Screen.TEXT;
         eyeCareOverlay.setVisibility(textReading && !ink && readerStyle.eyeCare() ? View.VISIBLE : View.GONE);
+        if (readingLayout) {
+            boolean showTop = !textReading || readerStyle.showTopBar();
+            boolean showBottom = !textReading || readerStyle.showBottomBar();
+            readerStatus.setVisibility(showTop ? View.VISIBLE : View.GONE);
+            readerStatus.footer().setVisibility(showBottom ? View.VISIBLE : View.GONE);
+            setReaderMargins(
+                showTop ? readerStatus.totalHeight() : systemTopInset,
+                showBottom ? readerStatus.footerTotalHeight() : systemBottomInset);
+        }
         applyReaderBrightness();
 
         boolean lightBar = !textReading || !readerStyle.isDark(ink);
@@ -672,6 +1230,9 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         if (next != Screen.TEXT && !(next == Screen.WEB && webReturn == Screen.TEXT)) {
             pages = null;
+            rawBookText = null;
+            openBookMarkdown = false;
+            formattedText = null;
             textPage = null;
             openBook = null;
             bookOutline = Collections.emptyList();
@@ -1092,7 +1653,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                 try {
                     library.delete(book);
                     revokeUriPermission(book.uri(this), Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    prefs.edit().remove("position:" + book.id).apply();
+                    prefs.edit().remove("position:" + book.id).remove("progress:" + book.id).apply();
                     reading.remove(book);
                     loadShelf();
                     publish();
@@ -1109,6 +1670,9 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         readerReturn = activeTab();
         pages = null;
+        rawBookText = null;
+        openBookMarkdown = false;
+        formattedText = null;
         bookOutline = Collections.emptyList();
         bookOutlineStatus = "";
         outlineBookId = book.id;
@@ -1116,7 +1680,8 @@ public final class MainActivity extends Activity implements Browser.Host {
         textPage = new ReaderPageView();
         textPage.current.setText("正在打开文件…");
         openBook = book;
-        resumeOffset = prefs.getInt("position:" + book.id, 0);
+        int savedRawOffset = prefs.getInt("position:" + book.id, 0);
+        resumeOffset = savedRawOffset;
         show(Screen.TEXT, textPage);
         textPage.requestFocus();
         ReaderPageView surface = textPage;
@@ -1127,18 +1692,27 @@ public final class MainActivity extends Activity implements Browser.Host {
                 surface.measurePosition();
             }
         });
+        String extension = Library.extension(book.name);
+        boolean markdown = extension.equals("md") || extension.equals("markdown");
         IO.execute(() -> {
             try {
-                String content = TextPages.read(book);
+                String raw = TextPages.read(book);
+                TextFormatter.Formatted fmt = TextFormatter.format(
+                    raw, markdown, readerStyle.autoFormat(), readerStyle.indentMode());
                 onUi(() -> {
                     if (surface != textPage) return;
-                    pages = new TextPages(content);
+                    rawBookText = raw;
+                    openBookMarkdown = markdown;
+                    formattedText = fmt;
+                    resumeOffset = fmt.toDisplayOffset(savedRawOffset);
+                    pages = new TextPages(fmt.text);
                     recordNativeOpen(book);
-                    if (screen == Screen.TEXT) surface.measurePosition();
-                    String extension = Library.extension(book.name);
-                    boolean markdown = extension.equals("md") || extension.equals("markdown");
+                    if (screen == Screen.TEXT) {
+                        surface.applyTypography();
+                        surface.measurePosition();
+                    }
                     TEXT_WORK.submit(() -> {
-                        ReaderText.Results results = ReaderText.outline(content, markdown);
+                        ReaderText.Results results = ReaderText.outline(fmt.text, markdown);
                         if (results != null) onUi(() -> {
                             if (openBook != book || !outlineBookId.equals(book.id)) return;
                             bookOutline = results.rows();
@@ -1205,9 +1779,50 @@ public final class MainActivity extends Activity implements Browser.Host {
 
             @Override public void onTypographyChanged() {
                 if (textPage != null) {
+                    if (pages != null && pages.isMeasured()) {
+                        resumeOffset = pages.position();
+                    }
                     textPage.applyTypography();
                     textPage.measurePosition();
                 }
+            }
+
+            @Override public void onTextFormatChanged() {
+                if (openBook == null || rawBookText == null || textPage == null) return;
+                Library.Book book = openBook;
+                ReaderPageView surface = textPage;
+                String raw = rawBookText;
+                boolean markdown = openBookMarkdown;
+                int rawOffset = (formattedText != null && pages != null && pages.isMeasured())
+                    ? formattedText.toRawOffset(pages.position())
+                    : prefs.getInt("position:" + book.id, 0);
+                boolean autoFmt = readerStyle.autoFormat();
+                ReaderStyle.IndentMode indentMode = readerStyle.indentMode();
+                TEXT_WORK.submit(() -> {
+                    TextFormatter.Formatted fmt = TextFormatter.format(raw, markdown, autoFmt, indentMode);
+                    ReaderText.Results results = ReaderText.outline(fmt.text, markdown);
+                    onUi(() -> {
+                        if (surface != textPage || openBook != book || screen != Screen.TEXT) return;
+                        formattedText = fmt;
+                        pages = new TextPages(fmt.text);
+                        resumeOffset = fmt.toDisplayOffset(rawOffset);
+                        if (results != null) {
+                            bookOutline = results.rows();
+                            bookOutlineStatus = results.status();
+                        }
+                        surface.finishMotion();
+                        surface.applyTypography();
+                        surface.measurePosition();
+                        updateReadingInfo();
+                        syncOverlayControls();
+                    });
+                });
+            }
+
+            @Override public void onReaderChromeChanged() {
+                updateReadingSystemBars();
+                publish();
+                if (textPage != null) textPage.measurePosition();
             }
 
             @Override public void onAppearanceChanged() {
@@ -1246,16 +1861,20 @@ public final class MainActivity extends Activity implements Browser.Host {
                 if (openBook == null || pages == null || !pages.isMeasured()) return;
                 int idx = ReaderText.currentChapterIndex(bookOutline, pages.position());
                 String chapter = idx >= 0 ? bookOutline.get(idx).title() : openBook.name;
-                boolean added = readerStyle.toggleBookmark(openBook.id, pages.position(), chapter,
-                    pages.currentExcerpt(), pages.position(), pages.endOffset());
+                int rawPos = formattedText != null ? formattedText.toRawOffset(pages.position()) : pages.position();
+                int rawEnd = formattedText != null ? formattedText.toRawOffset(pages.endOffset()) : pages.endOffset();
+                boolean added = readerStyle.toggleBookmark(openBook.id, rawPos, chapter,
+                    pages.currentExcerpt(), rawPos, rawEnd);
                 message(added ? "已添加书签" : "已移除书签");
                 readerOverlay.tocSheet().setBookmarks(readerStyle.bookmarks(openBook.id));
                 readerOverlay.refreshTheme();
             }
 
             @Override public boolean isCurrentPageBookmarked() {
-                return openBook != null && pages != null && pages.isMeasured()
-                    && readerStyle.hasBookmarkNear(openBook.id, pages.position(), pages.endOffset());
+                if (openBook == null || pages == null || !pages.isMeasured()) return false;
+                int rawPos = formattedText != null ? formattedText.toRawOffset(pages.position()) : pages.position();
+                int rawEnd = formattedText != null ? formattedText.toRawOffset(pages.endOffset()) : pages.endOffset();
+                return readerStyle.hasBookmarkNear(openBook.id, rawPos, rawEnd);
             }
 
             @Override public void onShareBook() { showReaderShare(); }
@@ -1314,16 +1933,20 @@ public final class MainActivity extends Activity implements Browser.Host {
             @Override public void onSelectBookmark(ReaderStyle.Bookmark bookmark) {
                 readerOverlay.closeAll();
                 updateReadingOverlayState();
-                if (textPage != null) textPage.jump(new ReaderText.Position(bookmark.offset(), 0));
+                int displayOffset = formattedText != null
+                    ? formattedText.toDisplayOffset(bookmark.offset()) : bookmark.offset();
+                if (textPage != null) textPage.jump(new ReaderText.Position(displayOffset, 0));
             }
 
             @Override public void onAddCurrentBookmark() {
                 if (openBook == null || pages == null || !pages.isMeasured()) return;
                 int idx = ReaderText.currentChapterIndex(bookOutline, pages.position());
                 String chapter = idx >= 0 ? bookOutline.get(idx).title() : openBook.name;
-                if (!readerStyle.hasBookmarkNear(openBook.id, pages.position(), pages.endOffset())) {
-                    readerStyle.toggleBookmark(openBook.id, pages.position(), chapter,
-                        pages.currentExcerpt(), pages.position(), pages.endOffset());
+                int rawPos = formattedText != null ? formattedText.toRawOffset(pages.position()) : pages.position();
+                int rawEnd = formattedText != null ? formattedText.toRawOffset(pages.endOffset()) : pages.endOffset();
+                if (!readerStyle.hasBookmarkNear(openBook.id, rawPos, rawEnd)) {
+                    readerStyle.toggleBookmark(openBook.id, rawPos, chapter,
+                        pages.currentExcerpt(), rawPos, rawEnd);
                     message("已添加书签");
                 } else {
                     message("当前页已有书签");
@@ -1588,7 +2211,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             return canTurnPages() && pages.canTurn(direction);
         }
 
-        @Override public String adjacentContent(int direction) {
+        @Override public CharSequence adjacentContent(int direction) {
             return pages.adjacentContent(direction);
         }
 
@@ -1597,7 +2220,11 @@ public final class MainActivity extends Activity implements Browser.Host {
         @Override public boolean isDark() { return readerStyle.isDark(ink); }
         @Override public int paperColor() { return readerStyle.pageBg(ink); }
 
-        boolean canTurnPages() { return pages != null && pages.matches(current) && pagination == null; }
+        boolean canTurnPages() {
+            return pages != null
+                && pages.matches(current, dp(readerStyle.paragraphSpacingDp()), readerStyle.autoFormat())
+                && pagination == null;
+        }
 
         private TextView newPage() {
             TextView view = new TextView(getContext());
@@ -1609,14 +2236,18 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
 
         void applyTypography() {
-            ReaderStyle.SpacingPreset sp = readerStyle.spacing();
-            int hPad = dp(sp.hPadDp());
-            int vPad = dp(sp.vPadDp());
+            int hPad = dp(readerStyle.horizontalMarginDp());
+            int topPad = dp(readerStyle.topMarginDp());
+            int bottomPad = dp(readerStyle.bottomMarginDp());
+            int justify = readerStyle.autoFormat()
+                ? android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD
+                : android.graphics.text.LineBreaker.JUSTIFICATION_MODE_NONE;
             for (TextView view : new TextView[] {current, adjacent}) {
                 view.setTextSize(readerStyle.fontSize());
                 view.setTypeface(readerStyle.fontChoice().typeface);
-                view.setLineSpacing(dp(sp.lineExtraDp()), sp.lineMult());
-                view.setPadding(hPad, vPad, hPad, vPad / 2);
+                view.setLineSpacing(0f, readerStyle.lineSpacingMult());
+                view.setPadding(hPad, topPad, hPad, bottomPad);
+                view.setJustificationMode(justify);
             }
         }
 
@@ -1632,12 +2263,12 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
 
         void showCurrentPage() {
-            String content = pages.content();
+            CharSequence content = pages.content();
             if (highlight != null && highlight.matchLength() > 0) {
                 int first = Math.max(0, highlight.offset() - pages.position());
                 int last = Math.min(content.length(), highlight.offset() + highlight.matchLength() - pages.position());
                 if (first < last) {
-                    SpannableString marked = new SpannableString(content);
+                    SpannableString marked = SpannableString.valueOf(content);
                     marked.setSpan(new BackgroundColorSpan(readerStyle.highlightBg(ink)), first, last,
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     marked.setSpan(new ForegroundColorSpan(readerStyle.highlightText(ink)), first, last,
@@ -1651,14 +2282,16 @@ public final class MainActivity extends Activity implements Browser.Host {
 
         void measurePosition() {
             if (pages == null) return;
-            if (pendingJump == null && pages.matches(current)) {
+            float paraPx = dp(readerStyle.paragraphSpacingDp());
+            boolean justify = readerStyle.autoFormat();
+            if (pendingJump == null && pages.matches(current, paraPx, justify)) {
                 if (pagination != null) {
                     cancelPagination();
                     syncOverlayControls();
                 }
                 return;
             }
-            TextPages measured = pages.forViewport(current);
+            TextPages measured = pages.forViewport(current, paraPx, justify);
             if (pagination != null) pagination.cancel(true);
             int version = ++paginationVersion;
             pagination = null;
@@ -1761,7 +2394,8 @@ public final class MainActivity extends Activity implements Browser.Host {
                             && event.getEventTime() - downTime <= ViewConfiguration.getLongPressTimeout()) {
                         float x = event.getX() / Math.max(1, getWidth());
                         if (x >= 0.30f && x <= 0.70f) performClick();
-                        else requestTurn(x < 0.30f ? -1 : 1);
+                        else if (x < 0.30f) requestTurn(!scrollMode && readerStyle.leftTapNext() ? 1 : -1);
+                        else requestTurn(1);
                     }
                 }
                 case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -1847,7 +2481,12 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void saveTextPosition(int offset) {
         resumeOffset = offset;
-        prefs.edit().putInt("position:" + openBook.id, resumeOffset).apply();
+        int rawOffset = formattedText != null ? formattedText.toRawOffset(offset) : offset;
+        SharedPreferences.Editor editor = prefs.edit().putInt("position:" + openBook.id, rawOffset);
+        if (pages != null && pages.isMeasured()) {
+            editor.putFloat("progress:" + openBook.id, pages.progressFraction() * 100f);
+        }
+        editor.apply();
     }
 
     private boolean canFindNextBook() {
@@ -2161,6 +2800,11 @@ public final class MainActivity extends Activity implements Browser.Host {
         else if (screen == Screen.WEB && browser != null && browser.canGoBack()) browser.goBack();
         else if (screen == Screen.WEB) showNative(webReturn);
         else if (screen == Screen.ANALYSIS) showNative(Screen.MORE);
+        else if (screen == Screen.SHELF && currentShelfGroupId != null) {
+            ShelfGroups.Group g = shelfGroups.get(currentShelfGroupId);
+            currentShelfGroupId = g == null ? null : g.parentId();
+            publish();
+        }
         else if (screen == Screen.FILES && directory != null && directory.breadcrumbs().size() > 1) {
             List<Map<String, String>> crumbs = directory.breadcrumbs();
             loadDirectory(crumbs.get(crumbs.size() - 2).get("path"), "");

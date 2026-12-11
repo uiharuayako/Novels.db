@@ -20,6 +20,12 @@ final class ReaderText {
     record Row(String title, Position position) {}
     record Results(List<Row> rows, String status) {}
 
+    static boolean isHeadingLine(String text, int start, int end) {
+        if (end - start <= 0 || end - start > 300) return false;
+        return CHAPTER.matcher(text).region(start, end).matches()
+            || ATX.matcher(text).region(start, end).matches();
+    }
+
     static Results outline(String text, boolean markdown) {
         List<Row> rows = new ArrayList<>();
         Matcher chapter = CHAPTER.matcher(text);

@@ -5,7 +5,7 @@
     <title>Novels.db{{title}}</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="{{app_url('/static/style.css')}}?v=reader-mobile-4">
-    <link rel="stylesheet" href="{{app_url('/static/accounts.css')}}?v=novels-db-1">
+    <link rel="stylesheet" href="{{app_url('/static/accounts.css')}}?v=novels-db-2">
     <link rel="stylesheet" href="{{app_url('/static/app-ui.css')}}?v=sidebar-1">
     <script src="{{app_url('/static/jquery.js')}}"></script>
     <script src="{{app_url('/static/extra.js')}}?v=history-dates-1"></script>
@@ -14,7 +14,7 @@
     <link rel="icon" type="image/svg+xml" href="{{app_url('/static/novels-db.svg')}}">
     <link rel="search" type="application/opensearchdescription+xml" title="Novels.db" href="{{app_url('/osd.xml')}}">
     <script id="recoll-account-data" type="application/json">{{!account_context()}}</script>
-    <script defer src="{{app_url('/static/accounts.js')}}?v=local-font-1"></script>
+    <script defer src="{{app_url('/static/accounts.js')}}?v=history-scope-1"></script>
     <script defer src="{{app_url('/static/app-ui.js')}}?v=sidebar-1"></script>
 </head>
 <body>

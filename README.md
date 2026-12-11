@@ -13,7 +13,7 @@
 
 **Novels.db（ND）** 主要基于 [recoll-webui](https://framagit.org/medoc92/recollwebui)，由 [Recoll](https://www.recoll.org/) 提供全文索引与检索。记得一句对白，却忘了书名？搜索正文，打开命中的小说，加入书架，下次接着上次的位置读。
 
-项目面向超大规模小说库的检索与阅读，实际容量和查询表现取决于文库、Recoll 索引与部署资源。应用连接已有索引；文档采集、索引创建与更新由部署者管理。
+项目面向超大规模小说库的检索与阅读，实际容量和查询表现取决于文库、Recoll 索引与部署资源。应用可直接使用现有索引，也可由管理员在网页上建立和维护索引。
 
 ![Novels.db 发现页：全文搜索、继续阅读和小说推荐](docs/images/discovery.png)
 
@@ -75,9 +75,9 @@
 
 ## 快速开始
 
-**生产部署推荐 Docker Compose，NAS 可通过 Dockge 管理。** 宿主机需要 Docker Engine、Compose 和已有 Recoll 配置、索引与原文档；无需安装宿主机 Python。原生 Python 步骤见后面的[开发者运行](#开发者运行原生-python)。
+**生产部署推荐 Docker Compose，NAS 可通过 Dockge 管理。** 宿主机需要 Docker Engine、Compose 和小说原文。已有 Recoll 配置和索引可以直接挂载，新文库可按[索引管理](#从网页管理-recoll-索引)在网页初始化。原生 Python 步骤见[开发者运行](#开发者运行原生-python)。
 
-容器连接已有索引，可按下面的说明开放网页端增量刷新。镜像使用 Debian 发行版的 Recoll 与系统 Python，以 `--system-site-packages` 虚拟环境安装现有 `requirements.txt`，包含 CHM 所需的 `7z` 和 Word 预览所需的 LibreOffice Writer。默认身份为数值 `1000:1000`；可调整 UID/GID，但 UID 必须非零且能读取挂载文件。
+镜像使用 Debian 发行版的 Recoll 与系统 Python，以 `--system-site-packages` 虚拟环境安装现有 `requirements.txt`，包含 CHM 所需的 `7z` 和 Word 预览所需的 LibreOffice Writer。默认身份为数值 `1000:1000`。可调整 UID/GID，UID 必须非零且能读取挂载文件。
 
 ### 1. 准备 Docker / Dockge 目录与配置
 
@@ -89,7 +89,7 @@ install -d -m 755 "$STACK" "$STACK/recoll-config"
 cd "$STACK"
 ```
 
-只将源端的 **`recoll.conf`** 复制到 `$STACK/recoll-config/`；如实际使用了自定义 `fields`、`mimemap`、`mimeconf` 等配置，也只复制这些文件。**不要拷贝整个 Recoll 配置目录**，不需要其中的索引、`aspdict`、日志或备份。索引直接挂载现有目录，配置中引用的其他自定义文件也须在容器内可读。
+迁移已有文库时，将源端的 **`recoll.conf`** 复制到 `$STACK/recoll-config/`，以及实际使用的 `fields`、`mimemap`、`mimeconf` 等自定义配置。索引直接挂载现有目录，配置中引用的其他自定义文件也须在容器内可读。新文库使用空的配置目录和索引目录。
 
 配置和索引默认只读挂载。原文档和容器根文件系统只读，转换缓存写入 `/tmp`。SQLite、`.secret`、`.registration.json` 及锁文件单独保存在宿主机本地持久目录，**不要放在 SMB/NFS 文库中**。
 
@@ -102,7 +102,7 @@ cd "$STACK"
 | Recoll 索引 | `/mnt/share/migusuper/fastFolder/re_index` | 同左 | `/mnt/migusuper/fastFolder/re_index` |
 | 应用数据 | `/var/lib/recoll-webui` | 同左 | `/mnt/cache/appdata/recoll-webui/state`（本地磁盘） |
 
-保留 `recoll.conf` 中的 `topdirs = /mnt/share/migusuper/fastFolder/Novel` 和 `dbdir = /mnt/share/migusuper/fastFolder/re_index`。在 stack 目录创建 `.env`：
+复用上述索引时，保留 `recoll.conf` 中的 `topdirs = /mnt/share/migusuper/fastFolder/Novel` 和 `dbdir = /mnt/share/migusuper/fastFolder/re_index`。在 stack 目录创建 `.env`：
 
 ```dotenv
 RECOLL_WEBUI_IMAGE=ghcr.io/uiharuayako/novels.db:latest
@@ -122,7 +122,7 @@ RECOLL_STATE_SOURCE=/mnt/cache/appdata/recoll-webui/state
 # 在部署主机的管理终端执行，UID/GID 与 .env 一致。
 install -d -o 1000 -g 1000 -m 700 /mnt/cache/appdata/recoll-webui/state
 chmod 755 "$STACK/recoll-config"
-chmod 644 "$STACK/recoll-config/recoll.conf"
+[ ! -f "$STACK/recoll-config/recoll.conf" ] || chmod 644 "$STACK/recoll-config/recoll.conf"
 docker compose config --quiet
 ```
 
@@ -145,13 +145,15 @@ docker compose up -d
 
 初始化要求输入 15–128 个字符的密码，首次登录后须改密并重新登录。打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)。远程访问可通过宿主机反向代理或 SSH 隧道；直接提供局域网访问时将 `RECOLL_WEBUI_BIND` 改为部署主机地址。HTTPS 反向代理使用 `RECOLL_WEBUI_TRUSTED_PROXIES`、`RECOLL_WEBUI_PROXY_SCHEME=https`，只信任实际代理地址。升级时先备份，然后 `docker compose stop webui`、`docker compose pull`、`docker compose up -d`；重建容器会保留宿主机 `state`。
 
-### 从网页增量刷新 Recoll
+### 从网页管理 Recoll 索引
 
-使用新版 `compose.yaml`，在 stack 的 `.env` 中设置 `RECOLL_INDEX_MOUNTS_READ_ONLY=false`，再执行 `docker compose up -d`。容器的 UID/GID 需要能写入 Recoll 配置目录及已有索引。Recoll 会在配置目录写入锁和运行状态。
+已有索引的 NAS 可以直接使用。Recoll 配置和索引挂载默认只读。需要网页管理时，在 stack 的 `.env` 中设置 `RECOLL_INDEX_MOUNTS_READ_ONLY=false`，执行 `docker compose up -d`，并给容器 UID/GID 配置与索引目录的写权限。小说挂载始终使用只读。
 
-管理员从左下角账号菜单进入 **Recoll 索引 → 增量刷新索引**。任务在后台扫描主文库的 `topdirs`，处理新增、修改和移动后的文件，复用未改动文件的索引，并按 Recoll 配置清理失效路径。若启用了 `idxnoautopurge`，需关闭它才能在刷新时清理旧路径。页面会显示运行结果。
+管理员从账号菜单进入 **Recoll 索引**，在页面查看任务范围和结果。
 
-如需定向刷新，可输入目录路径，或在文件浏览中选择 **刷新此目录的索引**。定向刷新只读取选中目录的文件，并清理其中已不存在的文件记录。目录搬迁后可勾选 **另外清理主文库中已不存在的目录记录**，用索引和文件系统路径检查清理已消失的目录及其记录。搬迁或删除单个文件时，如果旧目录仍存在且在所选范围之外，旧记录需单独处理。
+- **新文库**。预先创建空的 `RECOLL_CONFIG_SOURCE` 和 `RECOLL_INDEX_SOURCE` 宿主目录。启用写入后选择 **初始化索引**，每行填写一个容器内的文库绝对路径。空配置会将索引写入独立的索引挂载。允许的文库根目录默认为 Compose 的小说挂载路径。增加独立文库时，将目录以只读方式挂载到容器，并设置 `RECOLL_WEBUI_LIBRARY_ROOTS`，以空格分隔容器内的根目录，带空格的路径需加引号。
+- **增量刷新**。留空刷新目录会更新主文库的全部 `topdirs`，并遵循 `idxnoautopurge` 等 Recoll 配置。要重扫几个目录，可逐行输入路径，也可以从文件浏览带入第一个目录。定向刷新清理选中范围内的失效文件记录。搬迁整个目录后，可额外勾选清理主文库中已不存在的目录。
+- **删除索引**。确认后删除主文库的索引数据，保留原文、Recoll 配置、账号和其他索引。搜索会暂停，直到管理员重新初始化。现有配置的 `dbdir` 在重建时继续生效。
 
 ### 迁移、备份与恢复
 
@@ -214,7 +216,7 @@ docker compose up -d
 
 ## 开发者运行（原生 Python）
 
-本节供开发、调试使用；生产部署优先采用上面的 Docker 流程。需要 Linux、Python 3 和系统安装的 Recoll Python 扩展。Recoll 不是 pip 依赖，解释器必须能导入系统扩展。复用已有配置和索引；**已有索引不要重建**。尚无索引时，先按[运维指南](docs/operations.rst)为独立测试文库建索引，索引更新仍由部署者管理。
+本节供开发、调试使用；生产部署优先采用上面的 Docker 流程。需要 Linux、Python 3 和系统安装的 Recoll Python 扩展，解释器必须能导入系统扩展。可复用已有配置和索引，首次配置见[运维指南](docs/operations.rst)。
 
 ```bash
 git clone https://github.com/uiharuayako/Novels.db.git

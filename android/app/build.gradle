@@ -30,8 +30,8 @@ android {
         applicationId 'dev.novelsdb.android'
         minSdk 26
         targetSdk 36
-        versionCode 8
-        versionName '1.0.4'
+        versionCode 9
+        versionName '1.0.5'
     }
 
     // Match NSH release APKs: compress the runtimes for distribution and extract on install.

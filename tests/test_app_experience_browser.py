@@ -202,14 +202,30 @@ def test_history_replays_date_filters_without_creating_calendars(site, width):
     dates = {'after': '2000-01-01', 'before': '2100-01-01'}
     response = post_form(client, '/search', {'query': 'sharedgalaxy', **dates}, status=303)
     client.get(local_url(response.location).removeprefix(PREFIX))
+    book = book_for(client)
+    post_json(client, '/api/reader/open', {'handle': book['openHandle']})
+    post_json(client, '/api/reader/progress/' + book['documentId'], progress_body(client, book))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=chromium, args=['--no-sandbox'])
         page = browser.new_page(viewport={'width': width, 'height': 900}, is_mobile=width < 700, has_touch=width < 700)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         route_site(page, client)
-        page.goto('http://recoll.test' + PREFIX + '/history')
-        replay = page.locator('form').filter(has=page.locator('input[name="replay_id"]'))
+        page.goto('http://recoll.test' + PREFIX + '/')
+        page.locator('.app-sidebar-toggle').click()
+        page.get_by_role('link', name='历史记录', exact=True).click()
+        page.wait_for_url('**/history')
+        reading = page.get_by_role('region', name='最近阅读')
+        assert reading.get_by_role('heading', name=book['title']).is_visible()
+        assert reading.locator('time[datetime]').is_visible()
+        assert reading.locator('progress').get_attribute('value') == '37.5'
+        assert reading.get_by_role('link', name='继续阅读').get_attribute('href') == (
+            PREFIX + '/reader?document_id=' + book['documentId']
+        )
+        assert page.get_by_role('link', name='阅读进度', exact=True).get_attribute('href') == PREFIX + '/history?tab=progress'
+        search = page.get_by_role('region', name='搜索历史')
+        assert search.get_by_role('heading', name='sharedgalaxy').is_visible()
+        replay = search.locator('form').filter(has=page.locator('input[name="replay_id"]'))
         assert replay.count() == 1
         for name, value in dates.items():
             assert replay.locator(f'input[type="hidden"][name="{name}"]').input_value() == value

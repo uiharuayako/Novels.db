@@ -23,10 +23,13 @@ function storage() {
   };
 }
 
-function fixture(fetchImpl = async () => response()) {
-  const events = [], redirects = [], notifications = [], calls = [];
+function fixture(fetchImpl = async () => response(), path = '/library/reader?document_id=book-a') {
+  const events = [], redirects = [], notifications = [], calls = [], rewrittenURLs = [];
   const buttons = [{ disabled: false }];
   const localStorage = storage(), sessionStorage = storage();
+  const location = new URL(path, 'http://localhost');
+  location.replace = target => redirects.push(target);
+  let ready;
   class MockBroadcastChannel {
     postMessage(message) { notifications.push(message); }
   }
@@ -34,27 +37,24 @@ function fixture(fetchImpl = async () => response()) {
     BroadcastChannel: MockBroadcastChannel, localStorage, sessionStorage,
     addEventListener() {},
     dispatchEvent(event) { events.push(event); },
-    location: {
-      pathname: '/library/reader', search: '?document_id=book-a',
-      replace(target) { redirects.push(target); },
-    },
+    location,
   };
   const document = {
-    // The lifecycle API is installed before DOMContentLoaded; page enhancement
-    // callbacks are unrelated to these identity and transient-failure checks.
     readyState: 'loading',
     getElementById: id => id === 'recoll-account-data' ? { textContent: JSON.stringify(config) } : null,
-    addEventListener() {},
+    addEventListener(type, callback) { if (type === 'DOMContentLoaded') ready = callback; },
     querySelector: () => null,
     querySelectorAll: selector => selector === 'form button, form input[type=submit]' ? buttons : [],
   };
   vm.runInNewContext(source, {
-    window, document, Headers, localStorage, sessionStorage,
+    window, document, Headers, localStorage, sessionStorage, URL, URLSearchParams,
+    history: { replaceState(_state, _title, target) { rewrittenURLs.push(target); } },
     BroadcastChannel: MockBroadcastChannel,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
     fetch: (url, options) => { calls.push({ url, options }); return fetchImpl(url, options); },
   }, { filename: 'static/accounts.js' });
-  return { account: window.RecollAccount, calls, events, redirects, notifications, buttons, localStorage, sessionStorage };
+  return { account: window.RecollAccount, calls, events, redirects, notifications, buttons, localStorage, sessionStorage,
+    ready, rewrittenURLs };
 }
 
 function assertStillActive(f) {
@@ -76,6 +76,23 @@ function assertExpired(f, type) {
   assert.equal(f.localStorage.getItem(privateKey), null);
   assert.equal(f.sessionStorage.getItem(privateKey), null);
   assert.equal(f.localStorage.getItem(otherAccountKey), 'other account');
+}
+
+for (const scope of ['search', 'reading', 'progress', 'reading-all']) {
+  test(`history redirect for ${scope} invalidates only reading changes`, () => {
+    const f = fixture(undefined, `/library/history?tab=reading&changed=${scope}#history-reading`);
+    f.ready();
+    assert.deepEqual(f.rewrittenURLs, ['/library/history?tab=reading#history-reading']);
+    const expectedScopes = scope === 'search' ? [] : [scope];
+    assert.deepEqual(f.notifications.filter(message => message.type === 'history-cleared').map(message => message.scope),
+      expectedScopes);
+    assert.deepEqual(f.events.filter(event => event.detail.type === 'history-cleared').map(event => event.detail.scope),
+      expectedScopes);
+    for (const storage of [f.localStorage, f.sessionStorage]) {
+      assert.equal(storage.getItem(privateKey), scope === 'search' ? 'private position' : null);
+      assert.equal(storage.getItem(otherAccountKey), 'other account');
+    }
+  });
 }
 
 test('matching user and session validate without expiring private state', async () => {

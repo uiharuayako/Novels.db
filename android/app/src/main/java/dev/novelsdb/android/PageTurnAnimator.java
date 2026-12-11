@@ -7,10 +7,12 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PointF;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.animation.Interpolator;
@@ -21,7 +23,7 @@ import android.widget.TextView;
 final class PageTurnAnimator {
     interface Host {
         boolean canTurn(int direction);
-        String adjacentContent(int direction);
+        CharSequence adjacentContent(int direction);
         void commitTurn(int direction);
         ReaderStyle.FlipMode flipMode();
         boolean isInk();
@@ -160,9 +162,9 @@ final class PageTurnAnimator {
         int w = container.getWidth();
         int h = container.getHeight();
         if (mode == ReaderStyle.FlipMode.SIMULATION) {
-            lastTouchX = direction > 0 ? w * 0.92f : w * 0.06f;
+            lastTouchX = direction > 0 ? w - 2f * dp : -w * 0.85f;
             lastTouchY = h * 0.78f;
-            lastOffset = direction > 0 ? -w * 0.08f : w * 0.06f;
+            lastOffset = direction > 0 ? -2f * dp : 0f;
             animateSimulationSettle(direction, true, 0f);
             return;
         }
@@ -226,7 +228,7 @@ final class PageTurnAnimator {
         }
         edgeShadow.setBackground(horizontalShadow ? rightEdgeShadow : bottomEdgeShadow);
 
-        if (mode == ReaderStyle.FlipMode.COVER || mode == ReaderStyle.FlipMode.SCROLL) {
+        if (mode == ReaderStyle.FlipMode.COVER) {
             if (direction > 0) {
                 adjacent.setTranslationZ(0f);
                 dimOverlay.setTranslationZ(0.5f * dp);
@@ -239,7 +241,7 @@ final class PageTurnAnimator {
                 edgeShadow.setTranslationZ(3f * dp);
             }
         } else {
-            // SLIDE
+            // SLIDE or SCROLL: continuous dual-page glide
             current.setTranslationZ(0f);
             adjacent.setTranslationZ(0f);
             dimOverlay.setVisibility(View.INVISIBLE);
@@ -284,20 +286,15 @@ final class PageTurnAnimator {
             case SCROLL -> {
                 current.setTranslationX(0f);
                 adjacent.setTranslationX(0f);
-                current.setTranslationY(forward ? offset : 0f);
-                adjacent.setTranslationY(forward ? 0f : offset - h);
+                current.setTranslationY(offset);
+                adjacent.setTranslationY(forward ? h + offset : offset - h);
                 float edgeY = forward ? h + offset : offset;
                 edgeShadow.setTranslationX(0f);
                 edgeShadow.setTranslationY(edgeY);
                 float fraction = Math.min(1f, Math.abs(offset) / h);
-                edgeShadow.setAlpha(Math.min(1f, Math.min(fraction * 8f, (1f - fraction) * 8f)));
+                edgeShadow.setAlpha(Math.min(1f, Math.min(fraction * 6f, (1f - fraction) * 6f)) * 0.65f);
                 edgeShadow.setVisibility(offset == 0f ? View.INVISIBLE : View.VISIBLE);
-                if (!host.isDark() && offset != 0f) {
-                    dimOverlay.setVisibility(View.VISIBLE);
-                    dimOverlay.setAlpha(0.10f * (1f - fraction));
-                } else {
-                    dimOverlay.setVisibility(View.INVISIBLE);
-                }
+                dimOverlay.setVisibility(View.INVISIBLE);
             }
             case SIMULATION -> {
                 float cornerY = startTouchY >= h * 0.45f ? h : 0f;
@@ -342,7 +339,9 @@ final class PageTurnAnimator {
             / (1f + 0.45f * speedFactor)));
         startAnimator(0f, 1f, duration, t -> {
             float curX = startX + (endX - startX) * t;
-            float curY = startY + (endY - startY) * t;
+            float baseY = startY + (endY - startY) * t;
+            float arcLift = (float) Math.sin(t * Math.PI) * h * 0.08f;
+            float curY = cornerY > 0f ? baseY - arcLift : baseY + arcLift;
             curlView.updateTouch(curX, curY, cornerY);
         }, () -> {
             resetVisuals();
@@ -402,6 +401,11 @@ final class PageTurnAnimator {
         private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint backTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Matrix shadowMatrix = new Matrix();
+        private final LinearGradient castLightGrad;
+        private final LinearGradient castDarkGrad;
+        private final LinearGradient foldLightGrad;
+        private final LinearGradient foldDarkGrad;
         private final PointF touch = new PointF();
         private final PointF corner = new PointF();
         private final PointF bezStart1 = new PointF();
@@ -424,6 +428,16 @@ final class PageTurnAnimator {
         CurlView(Context context) {
             super(context);
             dp = context.getResources().getDisplayMetrics().density;
+            float[] stops1 = {0f, 0.45f, 1f};
+            float[] stops2 = {0f, 0.4f, 1f};
+            castLightGrad = new LinearGradient(0f, 0f, 1f, 0f,
+                new int[] {0x36000000, 0x10000000, 0x00000000}, stops1, Shader.TileMode.CLAMP);
+            castDarkGrad = new LinearGradient(0f, 0f, 1f, 0f,
+                new int[] {0x66000000, 0x22000000, 0x00000000}, stops1, Shader.TileMode.CLAMP);
+            foldLightGrad = new LinearGradient(0f, 0f, 1f, 0f,
+                new int[] {0x26000000, 0x08000000, 0x00000000}, stops2, Shader.TileMode.CLAMP);
+            foldDarkGrad = new LinearGradient(0f, 0f, 1f, 0f,
+                new int[] {0x55000000, 0x18000000, 0x00000000}, stops2, Shader.TileMode.CLAMP);
         }
 
         void prepareBitmaps(View frontView, View backView, int paperColor, boolean dark) {
@@ -466,6 +480,7 @@ final class PageTurnAnimator {
         }
 
         private void computeGeometry() {
+            int w = getWidth();
             float midX = (touch.x + corner.x) * 0.5f;
             float midY = (touch.y + corner.y) * 0.5f;
             float dx = corner.x - midX;
@@ -479,6 +494,36 @@ final class PageTurnAnimator {
             bezCtrl2.y = midY - (dx * dx) / dy;
 
             bezStart1.x = bezCtrl1.x - (corner.x - bezCtrl1.x) * 0.5f;
+
+            // Clamp touch to book spine boundary so the curled corner does not invert near center.
+            if (w > 0 && touch.x > 0f && bezStart1.x < 0f) {
+                float w0 = w - bezStart1.x;
+                float w1 = Math.abs(w - touch.x);
+                float w2 = Math.abs(corner.y - touch.y);
+                float w3 = Math.max(0.001f, w0 - w1);
+                float w4 = (w * w1) / w0;
+                touch.x = Math.min(w - 1.5f * dp, w - w4);
+                float h1 = (float) Math.hypot(w1, w2);
+                if (h1 > 0.5f) {
+                    float w5 = Math.max(0f, (w * h1) / w0 - w4);
+                    float yDelta = (float) Math.sqrt(Math.max(0f, w5 * w5 + 2f * w4 * w5));
+                    // Keep same vertical side relative to corner.
+                    float safeDelta = (w2 * w4) / Math.max(0.001f, w1);
+                    touch.y = corner.y > 0f
+                        ? Math.max(getHeight() * 0.04f, corner.y - safeDelta)
+                        : Math.min(getHeight() * 0.96f, safeDelta);
+                }
+                midX = (touch.x + corner.x) * 0.5f;
+                midY = (touch.y + corner.y) * 0.5f;
+                dx = corner.x - midX;
+                dy = corner.y - midY;
+                if (Math.abs(dx) < 0.5f) dx = 0.5f;
+                if (Math.abs(dy) < 0.5f) dy = corner.y > 0f ? 0.5f : -0.5f;
+                bezCtrl1.x = midX - (dy * dy) / dx;
+                bezCtrl2.y = midY - (dx * dx) / dy;
+                bezStart1.x = Math.max(0f, bezCtrl1.x - (corner.x - bezCtrl1.x) * 0.5f);
+            }
+
             bezStart1.y = corner.y;
             bezStart2.x = corner.x;
             bezStart2.y = bezCtrl2.y - (corner.y - bezCtrl2.y) * 0.5f;
@@ -545,11 +590,32 @@ final class PageTurnAnimator {
             canvas.clipPath(foldPath);
             canvas.clipPath(frontAndBackPath);
             canvas.drawBitmap(backBitmap, 0f, 0f, null);
-            // Soft shadow cast onto the revealed page near the curl crease
-            shadowPaint.setColor(dark ? 0x55000000 : 0x26000000);
-            shadowPaint.setStyle(Paint.Style.STROKE);
-            shadowPaint.setStrokeWidth(26f * dp);
-            canvas.drawLine(bezVertex1.x, bezVertex1.y, bezVertex2.x, bezVertex2.y, shadowPaint);
+            // Smooth linear gradient shadow cast onto the revealed page near the curl crease
+            float vx = bezVertex2.x - bezVertex1.x;
+            float vy = bezVertex2.y - bezVertex1.y;
+            float vLen = (float) Math.hypot(vx, vy);
+            if (vLen > 1f) {
+                float nx = vy / vLen;
+                float ny = -vx / vLen;
+                if (nx * (corner.x - bezVertex1.x) + ny * (corner.y - bezVertex1.y) < 0f) {
+                    nx = -nx;
+                    ny = -ny;
+                }
+                float shadowDist = 28f * dp;
+                float mx = (bezVertex1.x + bezVertex2.x) * 0.5f;
+                float my = (bezVertex1.y + bezVertex2.y) * 0.5f;
+                float angleDeg = (float) Math.toDegrees(Math.atan2(ny, nx));
+                LinearGradient grad = dark ? castDarkGrad : castLightGrad;
+                shadowMatrix.reset();
+                shadowMatrix.setScale(shadowDist, 1f);
+                shadowMatrix.postRotate(angleDeg);
+                shadowMatrix.postTranslate(mx - nx * 2f * dp, my - ny * 2f * dp);
+                grad.setLocalMatrix(shadowMatrix);
+                shadowPaint.setStyle(Paint.Style.FILL);
+                shadowPaint.setShader(grad);
+                canvas.drawRect(0f, 0f, w, h, shadowPaint);
+                shadowPaint.setShader(null);
+            }
             canvas.restore();
 
             // 3. Draw curled back side of the page (flipped across the fold axis)
@@ -585,11 +651,28 @@ final class PageTurnAnimator {
                 backTintPaint.setAlpha(dark ? 190 : 175);
                 canvas.drawRect(0f, 0f, w, h, backTintPaint);
 
-                // Subtle ridge shadow along the curled edge
-                shadowPaint.setColor(dark ? 0x60000000 : 0x22000000);
-                shadowPaint.setStyle(Paint.Style.STROKE);
-                shadowPaint.setStrokeWidth(10f * dp);
-                canvas.drawLine(bezVertex1.x, bezVertex1.y, bezVertex2.x, bezVertex2.y, shadowPaint);
+                // Soft paper-curvature gradient shading along the curled back face
+                if (vLen > 1f) {
+                    float nx = vy / vLen;
+                    float ny = -vx / vLen;
+                    if (nx * (touch.x - bezVertex1.x) + ny * (touch.y - bezVertex1.y) < 0f) {
+                        nx = -nx;
+                        ny = -ny;
+                    }
+                    float mx = (bezVertex1.x + bezVertex2.x) * 0.5f;
+                    float my = (bezVertex1.y + bezVertex2.y) * 0.5f;
+                    float angleDeg = (float) Math.toDegrees(Math.atan2(ny, nx));
+                    LinearGradient grad = dark ? foldDarkGrad : foldLightGrad;
+                    shadowMatrix.reset();
+                    shadowMatrix.setScale(24f * dp, 1f);
+                    shadowMatrix.postRotate(angleDeg);
+                    shadowMatrix.postTranslate(mx, my);
+                    grad.setLocalMatrix(shadowMatrix);
+                    shadowPaint.setStyle(Paint.Style.FILL);
+                    shadowPaint.setShader(grad);
+                    canvas.drawRect(0f, 0f, w, h, shadowPaint);
+                    shadowPaint.setShader(null);
+                }
             }
             canvas.restore();
         }

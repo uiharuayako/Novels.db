@@ -123,8 +123,8 @@
       if (type === 'logout') expired = true;
     });
     const changed = new URLSearchParams(window.location.search).get('changed');
-    if (changed && ['search', 'reading', 'progress', 'reading-all'].includes(changed)) {
-      broadcast('history-cleared', {scope: changed});
+    if (['search', 'reading', 'progress', 'reading-all'].includes(changed)) {
+      if (changed !== 'search') broadcast('history-cleared', {scope: changed});
       const cleaned = new URL(window.location.href);
       cleaned.searchParams.delete('changed');
       history.replaceState(history.state, '', cleaned.pathname + cleaned.search + cleaned.hash);

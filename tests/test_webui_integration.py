@@ -661,6 +661,8 @@ def test_only_explicit_open_creates_reading_then_cas_and_clear_prevent_late_writ
     initial = post_json(client, '/api/reader/open', {'handle': book['openHandle']}).json
     assert initial['reading_recorded'] and initial['progress_enabled']
     assert len(site.store.list_readings(site.alice['id'])['items']) == 1
+    assert '尚未保存位置' in client.get('/history').text
+    assert '还没有保存的阅读进度' in client.get('/history?tab=progress').text
     first_body = progress_body(client, book)
     first = post_json(client, path, first_body).json
     assert first['revision'] == 1
@@ -672,14 +674,43 @@ def test_only_explicit_open_creates_reading_then_cas_and_clear_prevent_late_writ
     assert client.get(path).json['progress'] == 37.5
     post_json(client, '/api/bookshelf/add', {'handle': book['openHandle']})
     assert '已读 38%' in client.get('/bookshelf').text
-    assert '已读 38%' in client.get('/history?tab=reading').text
+    readings = site.store.list_readings(site.alice['id'])
+    reading_page = client.get('/history?tab=reading')
+    assert '已读 38%' in reading_page.text
     assert '3750%' not in client.get('/bookshelf').text
-    post_form(client, '/history/reading/clear', {'include_progress': '1'})
+    assert site.store.list_readings(site.alice['id']) == readings
+    assert client.get(path).json['revision'] == 1
+    link = reading_page.html.select_one('.account-history-list .account-button')['href']
+    _, resumed = web_reader_data(client, client.get(link))
+    assert resumed['book']['documentId'] == book['documentId']
+    assert client.get(path).json['position'] == first_body['position']
+
+    remove = next(form for form in reading_page.forms.values() if form.action.endswith('/history/reading/delete'))
+    assert local_url(remove.submit().location) == '/history?tab=reading&changed=reading'
+    assert book['title'] not in client.get('/history?tab=reading').text
+    progress_page = client.get('/history?tab=progress')
+    assert book['title'] in progress_page.text
+    assert progress_page.html.select_one('progress')['value'] == '37.5'
+    clear = next(form for form in progress_page.forms.values() if form.action.endswith('/history/progress/delete'))
+    client.post(clear.action, {'document_id': book['documentId']}, status=403)
+    assert local_url(clear.submit().location) == '/history?tab=progress&changed=progress'
+    assert book['title'] not in client.get('/history?tab=progress').text
     assert client.get(path).json['position'] is None
-    post_json(client, '/api/reader/open', {'handle': book['openHandle']}, status=409)
+    assert site.store.is_on_shelf(site.alice['id'], book['documentId'])
+
+    fresh = client.get('/api/reader/book', {'document_id': book['documentId']}).json['book']
+    post_json(client, '/api/reader/open', {'handle': fresh['openHandle']})
+    post_json(client, path, progress_body(client, fresh))
+    progress_page = client.get('/history?tab=progress')
+    clear_all = next(form for form in progress_page.forms.values() if 'include_progress' in form.fields)
+    assert local_url(clear_all.submit().location) == '/history?tab=progress&changed=reading-all'
+    assert client.get(path).json['position'] is None
+    post_json(client, '/api/reader/open', {'handle': fresh['openHandle']}, status=409)
     post_json(client, path, first_body, status=409)
     assert site.store.list_readings(site.alice['id'])['items'] == []
     assert site.store.get_progress(site.alice['id'], book['documentId']) is None
+    assert '还没有保存的阅读进度' in client.get('/history?tab=progress').text
+    assert site.store.is_on_shelf(site.alice['id'], book['documentId'])
     fresh = client.get('/api/reader/book', {'document_id': book['documentId']}).json['book']
     post_json(client, '/api/reader/open', {'handle': fresh['openHandle']})
     assert len(site.store.list_readings(site.alice['id'])['items']) == 1
@@ -694,6 +725,12 @@ def test_progress_enabled_with_recent_reading_disabled_and_folder_resume_use_doc
     post_json(client, '/api/reader/open', {'handle': selected['openHandle']})
     assert site.store.list_readings(site.alice['id'])['items'] == []
     assert site.store.get_progress(site.alice['id'], selected['documentId']) is not None
+    path = '/api/reader/progress/' + selected['documentId']
+    post_json(client, path, progress_body(client, selected, value=None))
+    saved = client.get('/history?tab=progress')
+    assert '已保存位置' in saved.text
+    assert not saved.html.select('progress')
+    assert '还没有阅读记录' in client.get('/history').text
     resumed = client.get('/api/reader/folder', {'document_id': book['documentId']}).json
     assert resumed['items'][resumed['currentIndex']]['documentId'] == selected['documentId']
     bob = client_for(site, 'bob')
@@ -716,6 +753,8 @@ def test_progress_is_private_even_when_a_document_id_is_shared(site):
     post_json(bob, path, body)
     assert alice.get(path).json['progress'] == 42.5
     assert bob.get(path).json['progress'] == 12
+    assert alice.get('/history?tab=progress').html.select_one('progress')['value'] == '42.5'
+    assert bob.get('/history?tab=progress', {'user_id': site.alice['id']}).html.select_one('progress')['value'] == '12.0'
     assert '4250%' not in alice.get('/history?tab=reading').text
 
 

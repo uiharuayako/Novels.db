@@ -9,12 +9,13 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
-import java.util.List;
+import java.util.Locale;
 
 final class ReaderMenuOverlay {
     interface Host {
@@ -24,6 +25,8 @@ final class ReaderMenuOverlay {
         void onCommitProgress(float fraction);
         String previewChapterForFraction(float fraction);
         void onTypographyChanged();
+        void onTextFormatChanged();
+        void onReaderChromeChanged();
         void onAppearanceChanged();
         void onBrightnessChanged();
         void onToggleNightMode();
@@ -58,12 +61,14 @@ final class ReaderMenuOverlay {
     private final TextView titleView;
     private final ImageView moreButton;
     private final View topDivider;
+    private final View topShadow;
 
     private final LinearLayout previewBubble;
     private final TextView previewChapter;
     private final TextView previewPercent;
 
     private final LinearLayout bottomChrome;
+    private final View bottomShadow;
     private final View bottomDivider;
     private final FrameLayout subPanelHolder;
 
@@ -91,7 +96,7 @@ final class ReaderMenuOverlay {
     private final TextView fontFamilyBtn;
     private final FrameLayout[] spacingPills = new FrameLayout[4];
     private final ImageView[] spacingIcons = new ImageView[4];
-    private final TextView volumePillBtn;
+    private final TextView moreSpacingBtn;
     private final View[] colorSwatches = new View[5];
     private final TextView inkPillBtn;
     private final TextView searchActionBtn;
@@ -117,23 +122,63 @@ final class ReaderMenuOverlay {
     private final View moreGap;
     private final TextView moreCancel;
 
+    private static final ReaderStyle.FlipMode[] FLIP_DISPLAY_ORDER = {
+        ReaderStyle.FlipMode.SIMULATION,
+        ReaderStyle.FlipMode.COVER,
+        ReaderStyle.FlipMode.SCROLL,
+        ReaderStyle.FlipMode.NONE,
+        ReaderStyle.FlipMode.SLIDE
+    };
+
     private final FrameLayout flipSheetOverlay;
     private final View flipScrim;
     private final LinearLayout flipSheet;
+    private final ImageView flipCloseBtn;
     private final TextView flipTitle;
     private final View flipTitleDivider;
-    private final TextView[] flipRowLabels = new TextView[ReaderStyle.FlipMode.values().length];
-    private final TextView[] flipRowSubs = new TextView[ReaderStyle.FlipMode.values().length];
-    private final TextView[] flipRowChecks = new TextView[ReaderStyle.FlipMode.values().length];
-    private final View[] flipRowDividers = new View[ReaderStyle.FlipMode.values().length];
-    private final View flipGap;
-    private final TextView flipCancel;
+    private final FrameLayout[] flipCardFrames = new FrameLayout[FLIP_DISPLAY_ORDER.length];
+    private final ImageView[] flipCardPreviews = new ImageView[FLIP_DISPLAY_ORDER.length];
+    private final TextView[] flipCardLabels = new TextView[FLIP_DISPLAY_ORDER.length];
+
+    // Spacing & Auto-format Sheet (排版与间距)
+    private final FrameLayout spacingSheetOverlay;
+    private final View spacingScrim;
+    private final LinearLayout spacingSheet;
+    private final ImageView spacingCloseBtn;
+    private final TextView spacingTitle;
+    private final TextView spacingResetBtn;
+    private final View spacingTitleDivider;
+    private final TextView autoFormatTitle;
+    private final TextView autoFormatSub;
+    private final ReaderIcons.PillSwitch autoFormatSwitch;
+    private final TextView indentTitle;
+    private final LinearLayout indentSegment;
+    private final TextView[] indentPills = new TextView[3];
+    private final View spacingFormatDivider;
+    private final TextView[] sliderLabels = new TextView[5];
+    private final SeekBar[] spacingSliders = new SeekBar[5];
+    private final TextView[] sliderValues = new TextView[5];
+
+    // In-reader Settings Sheet (阅读设置)
+    private final FrameLayout readerSettingsOverlay;
+    private final View readerSettingsScrim;
+    private final LinearLayout readerSettingsSheet;
+    private final ImageView readerSettingsCloseBtn;
+    private final TextView readerSettingsTitle;
+    private final View readerSettingsDivider;
+    private final TextView[] settingRowLabels = new TextView[5];
+    private final ReaderIcons.PillSwitch[] settingRowSwitches = new ReaderIcons.PillSwitch[5];
+    private final View[] settingRowDividers = new View[5];
+    private final LinearLayout globalAppSettingsRow;
+    private final TextView globalAppSettingsLabel;
+    private final ImageView globalAppSettingsArrow;
 
     private boolean menuOpen;
     private int activePanel = PANEL_PROGRESS;
     private int topInset;
     private int bottomInset;
     private boolean updatingSeek;
+    private long lastSliderDispatchMs;
 
     ReaderMenuOverlay(Context context, ReaderStyle style, Host host, ReaderTocSheet.Listener tocListener) {
         this.context = context;
@@ -178,12 +223,17 @@ final class ReaderMenuOverlay {
         topWrap.addView(topBar, -1, -2);
         topDivider = new View(context);
         topWrap.addView(topDivider, -1, Math.max(1, dp(0.5f)));
+        topShadow = new View(context);
+        topWrap.addView(topShadow, -1, dp(6));
         root.addView(topWrap, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         // Bottom chrome (Sub-panel + 4-tab bar)
         bottomChrome = new LinearLayout(context);
         bottomChrome.setOrientation(LinearLayout.VERTICAL);
         bottomChrome.setClickable(true);
+
+        bottomShadow = new View(context);
+        bottomChrome.addView(bottomShadow, -1, dp(6));
 
         bottomDivider = new View(context);
         bottomChrome.addView(bottomDivider, -1, Math.max(1, dp(0.5f)));
@@ -373,14 +423,11 @@ final class ReaderMenuOverlay {
             if (i > 0) pLp.setMarginStart(dp(10));
             spacingRow.addView(pill, pLp);
         }
-        volumePillBtn = pillLabel("", 12.5f);
-        LinearLayout.LayoutParams volLp = new LinearLayout.LayoutParams(dp(78), dp(34));
-        volLp.setMarginStart(dp(10));
-        volumePillBtn.setOnClickListener(v -> {
-            host.onToggleVolumeKeys();
-            refreshTheme();
-        });
-        spacingRow.addView(volumePillBtn, volLp);
+        moreSpacingBtn = pillLabel("更多间距", 12.5f);
+        LinearLayout.LayoutParams spMoreLp = new LinearLayout.LayoutParams(dp(82), dp(34));
+        spMoreLp.setMarginStart(dp(10));
+        moreSpacingBtn.setOnClickListener(v -> openSpacingSheet());
+        spacingRow.addView(moreSpacingBtn, spMoreLp);
         settingsPanel.addView(spacingRow, spRowLp);
 
         // Row 3: 5 background swatches + 墨水屏
@@ -433,10 +480,8 @@ final class ReaderMenuOverlay {
 
         globalSettingsBtn = new TextView(context);
         globalArrow = new ImageView(context);
-        actionRow.addView(triangleAction(globalSettingsBtn, globalArrow, "更多设置", () -> {
-            closeAll();
-            host.onOpenGlobalSettings();
-        }), new LinearLayout.LayoutParams(0, -1, 1f));
+        actionRow.addView(triangleAction(globalSettingsBtn, globalArrow, "更多设置", this::openReaderSettingsSheet),
+            new LinearLayout.LayoutParams(0, -1, 1f));
 
         settingsPanel.addView(actionRow, actRowLp);
         subPanelHolder.addView(settingsPanel, -1, -2);
@@ -574,7 +619,7 @@ final class ReaderMenuOverlay {
         moreSheetOverlay.addView(moreSheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         root.addView(moreSheetOverlay, new FrameLayout.LayoutParams(-1, -1));
 
-        // Flip Mode Picker Sheet
+        // Flip Mode Picker Sheet (iReader horizontal illustration cards)
         flipSheetOverlay = new FrameLayout(context);
         flipSheetOverlay.setVisibility(View.GONE);
         flipScrim = new View(context);
@@ -584,74 +629,323 @@ final class ReaderMenuOverlay {
         flipSheet = new LinearLayout(context);
         flipSheet.setOrientation(LinearLayout.VERTICAL);
         flipSheet.setClickable(true);
+
+        LinearLayout flipHeader = new LinearLayout(context);
+        flipHeader.setOrientation(LinearLayout.HORIZONTAL);
+        flipHeader.setGravity(Gravity.CENTER_VERTICAL);
+        flipHeader.setPadding(dp(8), dp(6), dp(12), dp(6));
+        flipCloseBtn = new ImageView(context);
+        flipCloseBtn.setScaleType(ImageView.ScaleType.CENTER);
+        flipCloseBtn.setContentDescription("收起");
+        flipCloseBtn.setOnClickListener(v -> dismissFlipSheet());
+        flipHeader.addView(flipCloseBtn, dp(42), dp(42));
         flipTitle = new TextView(context);
-        flipTitle.setText("翻页动画");
-        flipTitle.setTextSize(16);
+        flipTitle.setText("选择翻页方式");
+        flipTitle.setTextSize(15.5f);
         flipTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        flipTitle.setPadding(dp(18), dp(16), dp(18), dp(12));
-        flipSheet.addView(flipTitle, -1, -2);
+        flipTitle.setGravity(Gravity.CENTER);
+        flipHeader.addView(flipTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        flipHeader.addView(new View(context), dp(42), dp(42));
+        flipSheet.addView(flipHeader, -1, -2);
+
         flipTitleDivider = new View(context);
         flipSheet.addView(flipTitleDivider, -1, Math.max(1, dp(0.5f)));
 
-        ReaderStyle.FlipMode[] modes = ReaderStyle.FlipMode.values();
-        String[] modeDescs = {
-            "上页平移覆盖下页，带柔和页边阴影",
-            "拟真纸张折角卷曲效果",
-            "左右双页同步平滑移动",
-            "上下垂直滑动翻页",
-            "零延迟切换，适合墨水屏"
+        HorizontalScrollView flipScroller = new HorizontalScrollView(context);
+        flipScroller.setHorizontalScrollBarEnabled(false);
+        LinearLayout flipCardsRow = new LinearLayout(context);
+        flipCardsRow.setOrientation(LinearLayout.HORIZONTAL);
+        flipCardsRow.setPadding(dp(16), dp(20), dp(16), dp(24));
+        for (int i = 0; i < FLIP_DISPLAY_ORDER.length; i++) {
+            final ReaderStyle.FlipMode mode = FLIP_DISPLAY_ORDER[i];
+            LinearLayout cardCol = new LinearLayout(context);
+            cardCol.setOrientation(LinearLayout.VERTICAL);
+            cardCol.setGravity(Gravity.CENTER_HORIZONTAL);
+            cardCol.setOnClickListener(v -> {
+                style.setFlipMode(mode);
+                refreshTheme();
+            });
+            FrameLayout cardFrame = new FrameLayout(context);
+            ImageView preview = new ImageView(context);
+            preview.setScaleType(ImageView.ScaleType.CENTER);
+            cardFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+            cardCol.addView(cardFrame, dp(72), dp(92));
+
+            TextView label = new TextView(context);
+            label.setText(mode == ReaderStyle.FlipMode.SCROLL ? "上下滑动" : mode.label);
+            label.setTextSize(12);
+            label.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(-2, -2);
+            lblLp.topMargin = dp(8);
+            cardCol.addView(label, lblLp);
+
+            flipCardFrames[i] = cardFrame;
+            flipCardPreviews[i] = preview;
+            flipCardLabels[i] = label;
+
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(-2, -2);
+            if (i > 0) colLp.setMarginStart(dp(14));
+            flipCardsRow.addView(cardCol, colLp);
+        }
+        flipScroller.addView(flipCardsRow, -2, -2);
+        flipSheet.addView(flipScroller, -1, -2);
+        flipSheetOverlay.addView(flipSheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        root.addView(flipSheetOverlay, new FrameLayout.LayoutParams(-1, -1));
+
+        // Spacing & Auto-format Sheet (排版与间距)
+        spacingSheetOverlay = new FrameLayout(context);
+        spacingSheetOverlay.setVisibility(View.GONE);
+        spacingScrim = new View(context);
+        spacingScrim.setOnClickListener(v -> dismissSpacingSheet());
+        spacingSheetOverlay.addView(spacingScrim, new FrameLayout.LayoutParams(-1, -1));
+
+        spacingSheet = new LinearLayout(context);
+        spacingSheet.setOrientation(LinearLayout.VERTICAL);
+        spacingSheet.setClickable(true);
+
+        LinearLayout spHeader = new LinearLayout(context);
+        spHeader.setOrientation(LinearLayout.HORIZONTAL);
+        spHeader.setGravity(Gravity.CENTER_VERTICAL);
+        spHeader.setPadding(dp(8), dp(6), dp(14), dp(6));
+        spacingCloseBtn = new ImageView(context);
+        spacingCloseBtn.setScaleType(ImageView.ScaleType.CENTER);
+        spacingCloseBtn.setContentDescription("收起");
+        spacingCloseBtn.setOnClickListener(v -> dismissSpacingSheet());
+        spHeader.addView(spacingCloseBtn, dp(42), dp(42));
+        spacingTitle = new TextView(context);
+        spacingTitle.setText("排版与间距");
+        spacingTitle.setTextSize(15.5f);
+        spacingTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        spacingTitle.setGravity(Gravity.CENTER);
+        spHeader.addView(spacingTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        spacingResetBtn = new TextView(context);
+        spacingResetBtn.setText("还原默认");
+        spacingResetBtn.setTextSize(13.5f);
+        spacingResetBtn.setPadding(dp(8), dp(8), dp(4), dp(8));
+        spacingResetBtn.setOnClickListener(v -> {
+            style.resetSpacingDefaults();
+            syncSpacingSheetValues();
+            refreshTheme();
+            host.onTextFormatChanged();
+            host.onTypographyChanged();
+        });
+        spHeader.addView(spacingResetBtn, -2, -2);
+        spacingSheet.addView(spHeader, -1, -2);
+
+        spacingTitleDivider = new View(context);
+        spacingSheet.addView(spacingTitleDivider, -1, Math.max(1, dp(0.5f)));
+
+        LinearLayout spBody = new LinearLayout(context);
+        spBody.setOrientation(LinearLayout.VERTICAL);
+        spBody.setPadding(dp(18), dp(12), dp(18), dp(14));
+
+        // Auto-format switch row
+        LinearLayout autoRow = new LinearLayout(context);
+        autoRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoRow.setGravity(Gravity.CENTER_VERTICAL);
+        autoRow.setPadding(0, dp(4), 0, dp(8));
+        LinearLayout autoText = new LinearLayout(context);
+        autoText.setOrientation(LinearLayout.VERTICAL);
+        autoFormatTitle = new TextView(context);
+        autoFormatTitle.setText("自动排版");
+        autoFormatTitle.setTextSize(14.5f);
+        autoFormatSub = new TextView(context);
+        autoFormatSub.setText("清理多余空行、两端对齐与智能缩进");
+        autoFormatSub.setTextSize(11.5f);
+        autoText.addView(autoFormatTitle, -1, -2);
+        autoText.addView(autoFormatSub, -1, -2);
+        autoRow.addView(autoText, new LinearLayout.LayoutParams(0, -2, 1f));
+        autoFormatSwitch = new ReaderIcons.PillSwitch(context);
+        autoFormatSwitch.setOnToggleListener(checked -> {
+            style.setAutoFormat(checked);
+            host.onTextFormatChanged();
+        });
+        autoRow.addView(autoFormatSwitch, -2, -2);
+        spBody.addView(autoRow, -1, -2);
+
+        // First-line indent 3-segment selector
+        LinearLayout indentRow = new LinearLayout(context);
+        indentRow.setOrientation(LinearLayout.HORIZONTAL);
+        indentRow.setGravity(Gravity.CENTER_VERTICAL);
+        indentRow.setPadding(0, dp(4), 0, dp(10));
+        indentTitle = new TextView(context);
+        indentTitle.setText("首行缩进");
+        indentTitle.setTextSize(14.5f);
+        indentRow.addView(indentTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        indentSegment = new LinearLayout(context);
+        indentSegment.setOrientation(LinearLayout.HORIZONTAL);
+        indentSegment.setPadding(dp(3), dp(3), dp(3), dp(3));
+        ReaderStyle.IndentMode[] indentModes = ReaderStyle.IndentMode.values();
+        for (int i = 0; i < 3; i++) {
+            final ReaderStyle.IndentMode mode = indentModes[i];
+            TextView pill = new TextView(context);
+            pill.setText(mode.label);
+            pill.setTextSize(12.5f);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(12), dp(5), dp(12), dp(5));
+            pill.setOnClickListener(v -> {
+                if (style.indentMode() != mode) {
+                    style.setIndentMode(mode);
+                    refreshSpacingSheetTheme();
+                    host.onTextFormatChanged();
+                }
+            });
+            indentPills[i] = pill;
+            indentSegment.addView(pill, -2, -2);
+        }
+        indentRow.addView(indentSegment, -2, -2);
+        spBody.addView(indentRow, -1, -2);
+
+        spacingFormatDivider = new View(context);
+        LinearLayout.LayoutParams sfDivLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.5f)));
+        sfDivLp.bottomMargin = dp(8);
+        spBody.addView(spacingFormatDivider, sfDivLp);
+
+        String[] sliderNames = {"行间距", "段间距", "上间距", "下间距", "左右间距"};
+        int[] sliderMax = {115, 32, 44, 44, 36};
+        for (int i = 0; i < 5; i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(6), 0, dp(6));
+
+            TextView lbl = new TextView(context);
+            lbl.setText(sliderNames[i]);
+            lbl.setTextSize(13.5f);
+            row.addView(lbl, dp(64), -2);
+
+            SeekBar sb = new SeekBar(context);
+            sb.setMax(sliderMax[i]);
+            sb.setPadding(dp(8), 0, dp(8), 0);
+            sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                    if (!fromUser || updatingSeek) return;
+                    applySpacingSliderValue(idx, progress);
+                    updateSpacingSliderLabel(idx);
+                    refreshTheme();
+                    long now = System.currentTimeMillis();
+                    if (now - lastSliderDispatchMs >= 120L) {
+                        lastSliderDispatchMs = now;
+                        host.onTypographyChanged();
+                    }
+                }
+                @Override public void onStartTrackingTouch(SeekBar bar) {}
+                @Override public void onStopTrackingTouch(SeekBar bar) {
+                    applySpacingSliderValue(idx, bar.getProgress());
+                    updateSpacingSliderLabel(idx);
+                    refreshTheme();
+                    host.onTypographyChanged();
+                }
+            });
+            row.addView(sb, new LinearLayout.LayoutParams(0, dp(32), 1f));
+
+            TextView val = new TextView(context);
+            val.setTextSize(12);
+            val.setGravity(Gravity.END);
+            row.addView(val, dp(48), -2);
+
+            sliderLabels[i] = lbl;
+            spacingSliders[i] = sb;
+            sliderValues[i] = val;
+            spBody.addView(row, -1, -2);
+        }
+        spacingSheet.addView(spBody, -1, -2);
+        spacingSheetOverlay.addView(spacingSheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        root.addView(spacingSheetOverlay, new FrameLayout.LayoutParams(-1, -1));
+
+        // In-Reader Settings Sheet (阅读设置)
+        readerSettingsOverlay = new FrameLayout(context);
+        readerSettingsOverlay.setVisibility(View.GONE);
+        readerSettingsScrim = new View(context);
+        readerSettingsScrim.setOnClickListener(v -> dismissReaderSettingsSheet());
+        readerSettingsOverlay.addView(readerSettingsScrim, new FrameLayout.LayoutParams(-1, -1));
+
+        readerSettingsSheet = new LinearLayout(context);
+        readerSettingsSheet.setOrientation(LinearLayout.VERTICAL);
+        readerSettingsSheet.setClickable(true);
+
+        LinearLayout rsHeader = new LinearLayout(context);
+        rsHeader.setOrientation(LinearLayout.HORIZONTAL);
+        rsHeader.setGravity(Gravity.CENTER_VERTICAL);
+        rsHeader.setPadding(dp(8), dp(6), dp(12), dp(6));
+        readerSettingsCloseBtn = new ImageView(context);
+        readerSettingsCloseBtn.setScaleType(ImageView.ScaleType.CENTER);
+        readerSettingsCloseBtn.setContentDescription("收起");
+        readerSettingsCloseBtn.setOnClickListener(v -> dismissReaderSettingsSheet());
+        rsHeader.addView(readerSettingsCloseBtn, dp(42), dp(42));
+        readerSettingsTitle = new TextView(context);
+        readerSettingsTitle.setText("阅读设置");
+        readerSettingsTitle.setTextSize(15.5f);
+        readerSettingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        readerSettingsTitle.setGravity(Gravity.CENTER);
+        rsHeader.addView(readerSettingsTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        rsHeader.addView(new View(context), dp(42), dp(42));
+        readerSettingsSheet.addView(rsHeader, -1, -2);
+
+        readerSettingsDivider = new View(context);
+        readerSettingsSheet.addView(readerSettingsDivider, -1, Math.max(1, dp(0.5f)));
+
+        String[] settingNames = {
+            "音量键翻页",
+            "点击屏幕左侧进入下一页",
+            "墨水屏模式 · 高对比灰阶",
+            "显示顶部信息区",
+            "显示底部信息区"
         };
-        for (int i = 0; i < modes.length; i++) {
-            final ReaderStyle.FlipMode mode = modes[i];
+        for (int i = 0; i < 5; i++) {
+            final int idx = i;
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(18), dp(12), dp(18), dp(12));
-            row.setOnClickListener(v -> {
-                style.setFlipMode(mode);
-                dismissFlipSheet();
-                refreshTheme();
-            });
-            LinearLayout textCol = new LinearLayout(context);
-            textCol.setOrientation(LinearLayout.VERTICAL);
             TextView lbl = new TextView(context);
-            lbl.setText(mode.label);
-            lbl.setTextSize(15);
-            TextView sub = new TextView(context);
-            sub.setText(modeDescs[i]);
-            sub.setTextSize(12);
-            sub.setPadding(0, dp(2), 0, 0);
-            textCol.addView(lbl, -1, -2);
-            textCol.addView(sub, -1, -2);
-            row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
-
-            TextView check = new TextView(context);
-            check.setText("✓");
-            check.setTextSize(16);
-            check.setTypeface(Typeface.DEFAULT_BOLD);
-            row.addView(check, -2, -2);
-
-            flipRowLabels[i] = lbl;
-            flipRowSubs[i] = sub;
-            flipRowChecks[i] = check;
-            flipSheet.addView(row, -1, -2);
+            lbl.setText(settingNames[i]);
+            lbl.setTextSize(14.5f);
+            row.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1f));
+            ReaderIcons.PillSwitch sw = new ReaderIcons.PillSwitch(context);
+            sw.setOnToggleListener(checked -> {
+                switch (idx) {
+                    case 0 -> { host.onToggleVolumeKeys(); refreshTheme(); }
+                    case 1 -> style.setLeftTapNext(checked);
+                    case 2 -> { host.onToggleInk(); refreshTheme(); }
+                    case 3 -> { style.setShowTopBar(checked); host.onReaderChromeChanged(); }
+                    case 4 -> { style.setShowBottomBar(checked); host.onReaderChromeChanged(); }
+                    default -> { }
+                }
+            });
+            row.addView(sw, -2, -2);
+            settingRowLabels[i] = lbl;
+            settingRowSwitches[i] = sw;
+            readerSettingsSheet.addView(row, -1, -2);
 
             View div = new View(context);
             LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.5f)));
             dLp.setMargins(dp(18), 0, dp(18), 0);
-            flipRowDividers[i] = div;
-            flipSheet.addView(div, dLp);
+            settingRowDividers[i] = div;
+            readerSettingsSheet.addView(div, dLp);
         }
-        flipGap = new View(context);
-        flipSheet.addView(flipGap, -1, dp(8));
-        flipCancel = new TextView(context);
-        flipCancel.setText("取消");
-        flipCancel.setTextSize(15);
-        flipCancel.setGravity(Gravity.CENTER);
-        flipCancel.setOnClickListener(v -> dismissFlipSheet());
-        flipSheet.addView(flipCancel, -1, dp(52));
-        flipSheetOverlay.addView(flipSheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
-        root.addView(flipSheetOverlay, new FrameLayout.LayoutParams(-1, -1));
+
+        globalAppSettingsRow = new LinearLayout(context);
+        globalAppSettingsRow.setOrientation(LinearLayout.HORIZONTAL);
+        globalAppSettingsRow.setGravity(Gravity.CENTER_VERTICAL);
+        globalAppSettingsRow.setPadding(dp(18), dp(14), dp(18), dp(18));
+        globalAppSettingsRow.setOnClickListener(v -> {
+            dismissReaderSettingsSheet();
+            closeAll();
+            host.onOpenGlobalSettings();
+        });
+        globalAppSettingsLabel = new TextView(context);
+        globalAppSettingsLabel.setText("应用与实例设置");
+        globalAppSettingsLabel.setTextSize(14.5f);
+        globalAppSettingsRow.addView(globalAppSettingsLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        globalAppSettingsArrow = new ImageView(context);
+        globalAppSettingsRow.addView(globalAppSettingsArrow, dp(14), dp(14));
+        readerSettingsSheet.addView(globalAppSettingsRow, -1, -2);
+
+        readerSettingsOverlay.addView(readerSettingsSheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        root.addView(readerSettingsOverlay, new FrameLayout.LayoutParams(-1, -1));
 
         refreshTheme();
     }
@@ -662,6 +956,8 @@ final class ReaderMenuOverlay {
     boolean isTocOpen() { return tocSheet.isShowing(); }
     boolean isMoreOpen() { return moreSheetOverlay.getVisibility() == View.VISIBLE; }
     boolean isFlipOpen() { return flipSheetOverlay.getVisibility() == View.VISIBLE; }
+    boolean isSpacingOpen() { return spacingSheetOverlay.getVisibility() == View.VISIBLE; }
+    boolean isReaderSettingsOpen() { return readerSettingsOverlay.getVisibility() == View.VISIBLE; }
 
     void setSystemInsets(int topPx, int bottomPx) {
         topInset = Math.max(0, topPx);
@@ -683,9 +979,9 @@ final class ReaderMenuOverlay {
         moreCancel.setPadding(0, 0, 0, bottomInset);
         moreCancel.getLayoutParams().height = dp(52) + bottomInset;
         moreCancel.requestLayout();
-        flipCancel.setPadding(0, 0, 0, bottomInset);
-        flipCancel.getLayoutParams().height = dp(52) + bottomInset;
-        flipCancel.requestLayout();
+        flipSheet.setPadding(0, 0, 0, bottomInset);
+        spacingSheet.setPadding(0, 0, 0, bottomInset);
+        readerSettingsSheet.setPadding(0, 0, 0, bottomInset);
     }
 
     void open(String bookTitle, float progressFraction) {
@@ -727,6 +1023,8 @@ final class ReaderMenuOverlay {
     }
 
     boolean handleBack() {
+        if (isSpacingOpen()) { dismissSpacingSheet(); return true; }
+        if (isReaderSettingsOpen()) { dismissReaderSettingsSheet(); return true; }
         if (isFlipOpen()) { dismissFlipSheet(); return true; }
         if (isMoreOpen()) { dismissMoreSheet(); return true; }
         if (tocSheet.isShowing()) { tocSheet.dismiss(); return true; }
@@ -735,7 +1033,8 @@ final class ReaderMenuOverlay {
     }
 
     void closeAll() {
-        if (!menuOpen && !tocSheet.isShowing() && !isMoreOpen() && !isFlipOpen()) return;
+        if (!menuOpen && !tocSheet.isShowing() && !isMoreOpen() && !isFlipOpen()
+                && !isSpacingOpen() && !isReaderSettingsOpen()) return;
         topWrap.animate().cancel();
         bottomChrome.animate().setListener(null).cancel();
         menuOpen = false;
@@ -743,6 +1042,8 @@ final class ReaderMenuOverlay {
         if (tocSheet.isShowing()) tocSheet.dismiss();
         moreSheetOverlay.setVisibility(View.GONE);
         flipSheetOverlay.setVisibility(View.GONE);
+        spacingSheetOverlay.setVisibility(View.GONE);
+        readerSettingsOverlay.setVisibility(View.GONE);
         host.onMenuClosed();
         if (host.isInk()) {
             root.setVisibility(View.GONE);
@@ -789,18 +1090,22 @@ final class ReaderMenuOverlay {
 
         topBar.setBackgroundColor(chromeBg);
         topDivider.setBackgroundColor(divider);
+        topShadow.setVisibility(ink ? View.GONE : View.VISIBLE);
+        topShadow.setBackground(ReaderIcons.topShadow(style.isDark(ink)));
         backButton.setImageDrawable(ReaderIcons.backChevron(context, text));
         titleView.setTextColor(text);
         moreButton.setImageDrawable(ReaderIcons.moreVertical(context, text));
 
         bottomChrome.setBackgroundColor(chromeBg);
+        bottomShadow.setVisibility(ink ? View.GONE : View.VISIBLE);
+        bottomShadow.setBackground(ReaderIcons.bottomShadow(style.isDark(ink)));
         bottomDivider.setBackgroundColor(divider);
 
         // Progress panel
         prevChapterBtn.setTextColor(host.canGoPrevChapter() ? text : muted);
         nextChapterBtn.setTextColor(host.canGoNextChapterOrBook() ? text : muted);
         ReaderIcons.styleSeekBar(progressSeek, pillBg, style.seekFilled(ink),
-            style.seekThumb(ink), divider, dp(6), dp(20));
+            style.seekThumb(ink), divider, dp(8), dp(20));
 
         // Preview bubble
         previewBubble.setBackground(ReaderIcons.pillDrawable(chromeBg, dp(16), Math.max(1, dp(0.8f)), divider));
@@ -811,7 +1116,7 @@ final class ReaderMenuOverlay {
         brightLowIcon.setImageDrawable(ReaderIcons.brightnessEnd(context, muted, false));
         brightHighIcon.setImageDrawable(ReaderIcons.brightnessEnd(context, text, true));
         ReaderIcons.styleSeekBar(brightnessSeek, pillBg, style.seekFilled(ink),
-            style.seekThumb(ink), divider, dp(6), dp(20));
+            style.seekThumb(ink), divider, dp(8), dp(20));
         sysBrightLabel.setTextColor(text);
         eyeCareLabel.setTextColor(text);
         sysBrightSwitch.setColors(style.switchOn(ink), style.switchOff(ink), 0xFFFFFFFF);
@@ -834,11 +1139,10 @@ final class ReaderMenuOverlay {
             spacingIcons[i].setImageDrawable(ReaderIcons.spacing(context, i, text));
         }
 
-        boolean volOn = host.isVolumePageKeys();
-        volumePillBtn.setText(volOn ? "音量键:开" : "音量键:关");
-        volumePillBtn.setBackground(ReaderIcons.pillDrawable(
-            pillBg, dp(17), volOn ? Math.max(2, dp(1.3f)) : 0, activeBorder));
-        volumePillBtn.setTextColor(text);
+        boolean customSpacing = style.spacingIndex() < 0;
+        moreSpacingBtn.setBackground(ReaderIcons.pillDrawable(
+            pillBg, dp(17), customSpacing ? Math.max(2, dp(1.3f)) : 0, activeBorder));
+        moreSpacingBtn.setTextColor(text);
 
         int activeThemeIdx = style.themeIndex();
         for (int i = 0; i < 5; i++) {
@@ -865,6 +1169,8 @@ final class ReaderMenuOverlay {
         tocSheet.updateTheme(style, ink);
         refreshMoreSheetTheme();
         refreshFlipSheetTheme();
+        refreshSpacingSheetTheme();
+        refreshReaderSettingsTheme();
     }
 
     private void refreshBottomTabs() {
@@ -996,7 +1302,7 @@ final class ReaderMenuOverlay {
             flipScrim.setAlpha(0f);
             flipScrim.animate().alpha(1f).setDuration(180).start();
             flipSheet.post(() -> {
-                flipSheet.setTranslationY(Math.max(dp(360), flipSheet.getHeight()));
+                flipSheet.setTranslationY(Math.max(dp(220), flipSheet.getHeight()));
                 flipSheet.animate().translationY(0f).setDuration(200)
                     .setInterpolator(new DecelerateInterpolator()).start();
             });
@@ -1010,27 +1316,177 @@ final class ReaderMenuOverlay {
     private void refreshFlipSheetTheme() {
         boolean ink = host.isInk();
         int bg = style.chromeBg(ink);
+        int pill = style.pillBg(ink);
+        int text = style.chromeText(ink);
+        int muted = style.chromeMuted(ink);
+        int divider = style.divider(ink);
+        int activeBorder = style.activeBorder(ink);
+
+        flipScrim.setBackgroundColor(style.scrim(ink));
+        flipSheet.setBackground(ReaderIcons.topRoundedSheetDrawable(bg, dp(18)));
+        flipCloseBtn.setImageDrawable(ReaderIcons.chevronDown(context, text));
+        flipTitle.setTextColor(text);
+        flipTitleDivider.setBackgroundColor(divider);
+
+        for (int i = 0; i < FLIP_DISPLAY_ORDER.length; i++) {
+            ReaderStyle.FlipMode mode = FLIP_DISPLAY_ORDER[i];
+            boolean selected = mode == style.flipMode();
+            flipCardFrames[i].setBackground(ReaderIcons.pillDrawable(
+                pill, dp(10), selected ? Math.max(2, dp(1.8f)) : Math.max(1, dp(0.8f)),
+                selected ? activeBorder : divider));
+            flipCardPreviews[i].setImageDrawable(ReaderIcons.flipModePreview(
+                context, mode, text, muted, style.pageBg(ink), pill));
+            flipCardLabels[i].setTextColor(selected ? text : muted);
+            flipCardLabels[i].setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+    }
+
+    private void openSpacingSheet() {
+        syncSpacingSheetValues();
+        refreshSpacingSheetTheme();
+        spacingSheetOverlay.setVisibility(View.VISIBLE);
+        if (!host.isInk()) {
+            spacingScrim.setAlpha(0f);
+            spacingScrim.animate().alpha(1f).setDuration(180).start();
+            spacingSheet.post(() -> {
+                spacingSheet.setTranslationY(Math.max(dp(340), spacingSheet.getHeight()));
+                spacingSheet.animate().translationY(0f).setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            });
+        }
+    }
+
+    private void dismissSpacingSheet() {
+        spacingSheetOverlay.setVisibility(View.GONE);
+    }
+
+    private void syncSpacingSheetValues() {
+        updatingSeek = true;
+        autoFormatSwitch.setChecked(style.autoFormat(), false);
+        spacingSliders[0].setProgress(Math.round((style.lineSpacingMult() - ReaderStyle.MIN_LINE_MULT) * 100f));
+        spacingSliders[1].setProgress(Math.round(style.paragraphSpacingDp()));
+        spacingSliders[2].setProgress(style.topMarginDp());
+        spacingSliders[3].setProgress(style.bottomMarginDp());
+        spacingSliders[4].setProgress(style.horizontalMarginDp() - ReaderStyle.MIN_HMARGIN_DP);
+        updatingSeek = false;
+        for (int i = 0; i < 5; i++) updateSpacingSliderLabel(i);
+    }
+
+    private void applySpacingSliderValue(int idx, int progress) {
+        switch (idx) {
+            case 0 -> style.setLineSpacingMult(ReaderStyle.MIN_LINE_MULT + progress / 100f);
+            case 1 -> style.setParagraphSpacingDp(progress);
+            case 2 -> style.setTopMarginDp(progress);
+            case 3 -> style.setBottomMarginDp(progress);
+            case 4 -> style.setHorizontalMarginDp(ReaderStyle.MIN_HMARGIN_DP + progress);
+            default -> { }
+        }
+    }
+
+    private void updateSpacingSliderLabel(int idx) {
+        String text = switch (idx) {
+            case 0 -> String.format(Locale.US, "%.2fx", style.lineSpacingMult());
+            case 1 -> Math.round(style.paragraphSpacingDp()) + "dp";
+            case 2 -> style.topMarginDp() + "dp";
+            case 3 -> style.bottomMarginDp() + "dp";
+            case 4 -> style.horizontalMarginDp() + "dp";
+            default -> "";
+        };
+        sliderValues[idx].setText(text);
+    }
+
+    private void refreshSpacingSheetTheme() {
+        boolean ink = host.isInk();
+        int bg = style.chromeBg(ink);
+        int pill = style.pillBg(ink);
         int text = style.chromeText(ink);
         int muted = style.chromeMuted(ink);
         int divider = style.divider(ink);
 
-        flipScrim.setBackgroundColor(style.scrim(ink));
-        flipSheet.setBackground(ReaderIcons.topRoundedSheetDrawable(bg, dp(18)));
-        flipTitle.setTextColor(text);
-        flipTitleDivider.setBackgroundColor(divider);
+        spacingScrim.setBackgroundColor(style.scrim(ink));
+        spacingSheet.setBackground(ReaderIcons.topRoundedSheetDrawable(bg, dp(18)));
+        spacingCloseBtn.setImageDrawable(ReaderIcons.chevronDown(context, text));
+        spacingTitle.setTextColor(text);
+        spacingResetBtn.setTextColor(ink ? text : (style.isDark(ink) ? muted : 0xFFD95C4B));
+        spacingTitleDivider.setBackgroundColor(divider);
 
-        ReaderStyle.FlipMode[] modes = ReaderStyle.FlipMode.values();
-        for (int i = 0; i < modes.length; i++) {
-            boolean selected = modes[i] == style.flipMode();
-            flipRowLabels[i].setTextColor(text);
-            flipRowLabels[i].setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            flipRowSubs[i].setTextColor(muted);
-            flipRowChecks[i].setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
-            flipRowChecks[i].setTextColor(ink ? text : 0xFF3C7EF4);
-            flipRowDividers[i].setBackgroundColor(divider);
+        autoFormatTitle.setTextColor(text);
+        autoFormatSub.setTextColor(muted);
+        autoFormatSwitch.setColors(style.switchOn(ink), style.switchOff(ink), 0xFFFFFFFF);
+
+        indentTitle.setTextColor(text);
+        indentSegment.setBackground(ReaderIcons.pillDrawable(pill, dp(16), 0, 0));
+        ReaderStyle.IndentMode[] modes = ReaderStyle.IndentMode.values();
+        for (int i = 0; i < 3; i++) {
+            boolean selected = style.indentMode() == modes[i];
+            if (selected) {
+                indentPills[i].setBackground(ReaderIcons.pillDrawable(style.activePillBg(ink), dp(14), 0, 0));
+                indentPills[i].setTextColor(style.activePillText(ink));
+                indentPills[i].setTypeface(Typeface.DEFAULT_BOLD);
+            } else {
+                indentPills[i].setBackground(null);
+                indentPills[i].setTextColor(muted);
+                indentPills[i].setTypeface(Typeface.DEFAULT);
+            }
         }
-        flipGap.setBackgroundColor(style.sheetGap(ink));
-        flipCancel.setTextColor(text);
+
+        spacingFormatDivider.setBackgroundColor(divider);
+        for (int i = 0; i < 5; i++) {
+            sliderLabels[i].setTextColor(text);
+            sliderValues[i].setTextColor(muted);
+            ReaderIcons.styleSeekBar(spacingSliders[i], pill, style.seekFilled(ink),
+                style.seekThumb(ink), divider, dp(6), dp(18));
+        }
+    }
+
+    private void openReaderSettingsSheet() {
+        syncReaderSettingsValues();
+        refreshReaderSettingsTheme();
+        readerSettingsOverlay.setVisibility(View.VISIBLE);
+        if (!host.isInk()) {
+            readerSettingsScrim.setAlpha(0f);
+            readerSettingsScrim.animate().alpha(1f).setDuration(180).start();
+            readerSettingsSheet.post(() -> {
+                readerSettingsSheet.setTranslationY(Math.max(dp(340), readerSettingsSheet.getHeight()));
+                readerSettingsSheet.animate().translationY(0f).setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            });
+        }
+    }
+
+    private void dismissReaderSettingsSheet() {
+        readerSettingsOverlay.setVisibility(View.GONE);
+    }
+
+    private void syncReaderSettingsValues() {
+        settingRowSwitches[0].setChecked(host.isVolumePageKeys(), false);
+        settingRowSwitches[1].setChecked(style.leftTapNext(), false);
+        settingRowSwitches[2].setChecked(host.isInk(), false);
+        settingRowSwitches[3].setChecked(style.showTopBar(), false);
+        settingRowSwitches[4].setChecked(style.showBottomBar(), false);
+    }
+
+    private void refreshReaderSettingsTheme() {
+        boolean ink = host.isInk();
+        int bg = style.chromeBg(ink);
+        int text = style.chromeText(ink);
+        int muted = style.chromeMuted(ink);
+        int divider = style.divider(ink);
+
+        readerSettingsScrim.setBackgroundColor(style.scrim(ink));
+        readerSettingsSheet.setBackground(ReaderIcons.topRoundedSheetDrawable(bg, dp(18)));
+        readerSettingsCloseBtn.setImageDrawable(ReaderIcons.chevronDown(context, text));
+        readerSettingsTitle.setTextColor(text);
+        readerSettingsDivider.setBackgroundColor(divider);
+
+        for (int i = 0; i < 5; i++) {
+            settingRowLabels[i].setTextColor(text);
+            settingRowSwitches[i].setColors(style.switchOn(ink), style.switchOff(ink), 0xFFFFFFFF);
+            settingRowDividers[i].setBackgroundColor(divider);
+        }
+        syncReaderSettingsValues();
+        globalAppSettingsLabel.setTextColor(text);
+        globalAppSettingsArrow.setImageDrawable(ReaderIcons.chevronRight(context, muted));
     }
 
     private TextView pillLabel(String label, float textSizeSp) {

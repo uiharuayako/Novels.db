@@ -1,10 +1,14 @@
 package dev.novelsdb.android;
 
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.text.Layout;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.text.style.LineHeightSpan;
 import android.widget.TextView;
 
 import java.io.IOException;
@@ -49,10 +53,35 @@ final class TextPages {
             .toString().replace("\r\n", "\n").replace('\r', '\n');
     }
 
+    static final class ParagraphSpacingSpan implements LineHeightSpan {
+        private final int extraPx;
+
+        ParagraphSpacingSpan(int extraPx) { this.extraPx = extraPx; }
+
+        @Override public void chooseHeight(CharSequence text, int start, int end,
+                                           int spanstartv, int v, Paint.FontMetricsInt fm) {
+            if (extraPx > 0 && end > start && end <= text.length() && text.charAt(end - 1) == '\n') {
+                fm.descent += extraPx;
+                fm.bottom += extraPx;
+            }
+        }
+    }
+
+    static CharSequence styleText(String slice, float paragraphSpacingPx, float lineMult) {
+        if (slice == null || slice.isEmpty() || paragraphSpacingPx <= 0.5f || slice.indexOf('\n') < 0) {
+            return slice;
+        }
+        int extraPx = Math.max(1, Math.round(paragraphSpacingPx / Math.max(1f, lineMult)));
+        SpannableString spanned = new SpannableString(slice);
+        spanned.setSpan(new ParagraphSpacingSpan(extraPx), 0, slice.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return spanned;
+    }
+
     // Keep a per-layout index of page starts. The persistent position is a text offset, so it
     // can be mapped to the enclosing page after a rotation or a change in text layout settings.
     private record Viewport(int width, int height, TextPaint paint, float textSize, Typeface typeface,
-                            float extra, float spacing, boolean fallbackSpacing) {}
+                            float extra, float spacing, boolean fallbackSpacing,
+                            float paragraphSpacingPx, boolean justify) {}
 
     private final String text;
     private final Viewport viewport;
@@ -81,24 +110,27 @@ final class TextPages {
         return view.getHeight() - view.getPaddingTop() - view.getPaddingBottom();
     }
 
-    boolean matches(TextView view) {
+    boolean matches(TextView view, float paragraphSpacingPx, boolean justify) {
         return isMeasured()
             && viewport.width() == width(view)
             && viewport.height() == height(view)
             && Float.compare(viewport.textSize(), view.getTextSize()) == 0
             && Objects.equals(viewport.typeface(), view.getTypeface())
             && Float.compare(viewport.extra(), view.getLineSpacingExtra()) == 0
-            && Float.compare(viewport.spacing(), view.getLineSpacingMultiplier()) == 0;
+            && Float.compare(viewport.spacing(), view.getLineSpacingMultiplier()) == 0
+            && Float.compare(viewport.paragraphSpacingPx(), paragraphSpacingPx) == 0
+            && viewport.justify() == justify;
     }
 
     // The worker operates on its own index and paint. The visible page can remain on screen.
-    TextPages forViewport(TextView view) {
+    TextPages forViewport(TextView view, float paragraphSpacingPx, boolean justify) {
         if (width(view) <= 0 || height(view) <= 0) return null;
         Viewport size = new Viewport(width(view), height(view), new TextPaint(view.getPaint()),
             view.getTextSize(), view.getTypeface(),
             view.getLineSpacingExtra(), view.getLineSpacingMultiplier(),
-            Build.VERSION.SDK_INT >= 28 && view.isFallbackLineSpacing());
-        boolean sameSize = matches(view);
+            Build.VERSION.SDK_INT >= 28 && view.isFallbackLineSpacing(),
+            paragraphSpacingPx, justify);
+        boolean sameSize = matches(view, paragraphSpacingPx, justify);
         TextPages result = new TextPages(text, size, sameSize ? starts : Collections.singletonList(0));
         result.lastPageKnown = sameSize && lastPageKnown;
         return result;
@@ -122,9 +154,14 @@ final class TextPages {
         int start = starts.get(index);
         if (lastPageKnown || start >= text.length()) return text.length();
         int limit = start + Math.min(text.length() - start, 4096);
+        int paraExtra = viewport.paragraphSpacingPx() > 0.5f
+            ? Math.max(1, Math.round(viewport.paragraphSpacingPx() / Math.max(1f, viewport.spacing()))) : 0;
         for (;;) {
             if (limit < text.length() && Character.isLowSurrogate(text.charAt(limit))) limit++;
-            StaticLayout.Builder builder = StaticLayout.Builder.obtain(text, start, limit, viewport.paint(), viewport.width())
+            CharSequence chunk = styleText(text.substring(start, limit),
+                viewport.paragraphSpacingPx(), viewport.spacing());
+            StaticLayout.Builder builder = StaticLayout.Builder.obtain(chunk, 0, chunk.length(),
+                    viewport.paint(), viewport.width())
                 .setIncludePad(false)
                 .setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE)
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
@@ -132,12 +169,23 @@ final class TextPages {
             if (Build.VERSION.SDK_INT >= 28) {
                 builder.setUseLineSpacingFromFallbacks(viewport.fallbackSpacing());
             }
+            if (viewport.justify()) {
+                builder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD);
+            }
             StaticLayout layout = builder.build();
             int lines = layout.getLineCount();
             int outside = layout.getLineForVertical(viewport.height());
-            if (layout.getLineBottom(outside) > viewport.height() || (outside < lines - 1)) {
-                int last = layout.getLineBottom(outside) > viewport.height() ? outside - 1 : outside;
-                int next = layout.getLineEnd(Math.max(0, last));
+            int outsideBottom = layout.getLineBottom(outside);
+            if (paraExtra > 0) {
+                int lineEnd = layout.getLineEnd(outside);
+                if (lineEnd > 0 && chunk.charAt(lineEnd - 1) == '\n') {
+                    // Trailing '\n' is stripped when displaying the page, so ignore its paragraph gap.
+                    outsideBottom = Math.max(layout.getLineTop(outside), outsideBottom - paraExtra);
+                }
+            }
+            if (outsideBottom > viewport.height() || (outside < lines - 1)) {
+                int last = outsideBottom > viewport.height() ? outside - 1 : outside;
+                int next = start + layout.getLineEnd(Math.max(0, last));
                 if (next < text.length()) starts.add(next);
                 else lastPageKnown = true;
                 return next;
@@ -181,7 +229,7 @@ final class TextPages {
     }
 
     String currentExcerpt() {
-        String raw = content(page).replace('\n', ' ').replace('\t', ' ').trim();
+        String raw = contentText(page).replace('\n', ' ').replace('\t', ' ').trim();
         if (raw.length() <= 42) return raw;
         int end = 42;
         if (Character.isLowSurrogate(raw.charAt(end))) end--;
@@ -191,15 +239,21 @@ final class TextPages {
     int pageNumber() { return page + 1; }
     int position() { return starts.get(page); }
 
-    String content() {
-        return content(page);
+    CharSequence content() {
+        return styledContent(page);
     }
 
-    String adjacentContent(int direction) {
-        return content(page + direction);
+    CharSequence adjacentContent(int direction) {
+        return styledContent(page + direction);
     }
 
-    private String content(int index) {
+    private CharSequence styledContent(int index) {
+        String raw = contentText(index);
+        if (viewport == null) return raw;
+        return styleText(raw, viewport.paragraphSpacingPx(), viewport.spacing());
+    }
+
+    private String contentText(int index) {
         int start = starts.get(index);
         int end = end(index);
         // Avoid introducing an extra blank line at the end of a split paragraph.

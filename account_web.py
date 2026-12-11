@@ -16,6 +16,8 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 import bottle
 
+from accounts import ConflictError, ValidationError
+
 
 SESSION_COOKIE = 'recoll_session'
 LOGIN_CSRF_COOKIE = 'recoll_login_csrf'
@@ -524,28 +526,35 @@ def install(app, store, callbacks=None):
     if 'index_refresh' in callbacks:
         from index_refresh import RefreshUnavailable
 
+        def render_index(refresh, directory='', directories='', initial_directories='', cleanup=False, error=None):
+            return render('account_index', status=refresh.status(), availability=refresh.availability(),
+                          directory=directory, directories=directories, initial_directories=initial_directories,
+                          clean_missing_directories=cleanup, error=error)
+
         @app.get('/admin/index')
         @guarded
         def index_page():
             admin_user()
             refresh = callbacks['index_refresh']()
-            return render('account_index', status=refresh.status(), unavailable=refresh.unavailable(),
-                          directory=bottle.request.query.getunicode('directory', ''),
-                          clean_missing_directories=False)
+            return render_index(refresh, directory=bottle.request.query.getunicode('directory', ''))
 
         @app.post('/admin/index')
         @guarded
         def index_submit():
             admin_user()
             refresh = callbacks['index_refresh']()
-            directory = bottle.request.forms.getunicode('directory', '')
-            clean_missing_directories = bottle.request.forms.get('clean_missing_directories') == '1'
+            forms = bottle.request.forms
+            operation = forms.get('action', 'refresh')
+            directory = forms.getunicode('directory', '')
+            directories = forms.getunicode('directories', '')
+            initial_directories = forms.getunicode('initial_directories', '')
+            cleanup = forms.get('clean_missing_directories') == '1'
+            selection = initial_directories if operation == 'initialize' else '\n'.join((directory, directories))
             try:
-                refresh.start(directory, clean_missing_directories)
-            except RefreshUnavailable as error:
-                bottle.response.status = 503
-                return render('account_index', status=refresh.status(), unavailable=str(error),
-                              directory=directory, clean_missing_directories=clean_missing_directories)
+                refresh.start(operation, selection, cleanup, confirmed=forms.get('confirm_delete') == '1')
+            except (ValidationError, ConflictError, RefreshUnavailable) as error:
+                bottle.response.status = {ValidationError: 400, ConflictError: 409, RefreshUnavailable: 503}[type(error)]
+                return render_index(refresh, directory, directories, initial_directories, cleanup, error=str(error))
             bottle.redirect(app_url('/admin/index'), 303)
 
     @app.get('/admin/users/<target_id>/activity')
@@ -600,17 +609,34 @@ def install(app, store, callbacks=None):
     @guarded
     def history():
         uid = current_user()['id']
-        kind = 'reading' if bottle.request.query.get('tab') == 'reading' else 'search'
+        tab = bottle.request.query.get('tab')
         cursor = bottle.request.query.get('cursor') or None
-        records = store.list_readings(uid, cursor=cursor) if kind == 'reading' else store.list_searches(uid, cursor=cursor)
-        return render('account_history', kind=kind, records=records,
-                      next_url=app_url('/history?') + urlencode({'tab': kind, 'cursor': records['next_cursor']}) if records.get('next_cursor') else '')
+        if tab is None and cursor is None:
+            sections = [('reading', store.list_readings(uid, limit=3), ''),
+                        ('search', store.list_searches(uid, limit=3), '')]
+            return render('account_history', tab='overview', sections=sections)
+
+        lists = {'reading': store.list_readings, 'search': store.list_searches,
+                 'progress': store.list_reading_progress}
+        tab = tab if tab in lists else 'search'
+        records = lists[tab](uid, cursor=cursor)
+        next_cursor = records['next_cursor']
+        next_url = app_url('/history?') + urlencode({'tab': tab, 'cursor': next_cursor}) if next_cursor else ''
+        return render('account_history', tab=tab, sections=[(tab, records, next_url)])
+
+    def redirect_history_change(changed, default_tab, *other_tabs):
+        tab = bottle.request.forms.get('return_tab')
+        if tab not in ('overview', default_tab, *other_tabs):
+            tab = default_tab
+        query = {} if tab == 'overview' else {'tab': tab}
+        query['changed'] = changed
+        bottle.redirect(app_url('/history?') + urlencode(query))
 
     @app.post('/history/search/delete')
     @guarded
     def delete_search():
         store.delete_search(current_user()['id'], bottle.request.forms.get('id') or None)
-        bottle.redirect(app_url('/history?changed=search'))
+        redirect_history_change('search', 'search')
 
     @app.post('/history/reading/delete')
     @guarded
@@ -619,7 +645,7 @@ def install(app, store, callbacks=None):
         if not doc_id:
             _fail(400, 'invalid_request', '缺少文档标识。')
         store.delete_reading(current_user()['id'], doc_id, clear_progress=False)
-        bottle.redirect(app_url('/history?tab=reading&changed=reading'))
+        redirect_history_change('reading', 'reading')
 
     @app.post('/history/progress/delete')
     @guarded
@@ -628,14 +654,14 @@ def install(app, store, callbacks=None):
         if not doc_id:
             _fail(400, 'invalid_request', '缺少文档标识。')
         store.clear_progress(current_user()['id'], doc_id)
-        bottle.redirect(app_url('/history?tab=reading&changed=progress'))
+        redirect_history_change('progress', 'reading', 'progress')
 
     @app.post('/history/reading/clear')
     @guarded
     def clear_reading():
         clear_all = bottle.request.forms.get('include_progress') == '1'
         store.delete_reading(current_user()['id'], None, clear_progress=clear_all)
-        bottle.redirect(app_url('/history?tab=reading&changed=') + ('reading-all' if clear_all else 'reading'))
+        redirect_history_change('reading-all' if clear_all else 'reading', 'reading', 'progress')
 
     @app.get('/bookshelf')
     @guarded

@@ -28,7 +28,7 @@
 .account-form { display: grid; gap: 20px; max-width: 540px; }
 .account-form label, .account-inline label { display: grid; gap: 7px; font-size: 14px; font-weight: 550; }
 .account-form label small { font-weight: 400; }
-.account-form input:not([type=checkbox]):not([type=hidden]), .account-form select, .account-inline input:not([type=hidden]), .library-filter input {
+.account-form input:not([type=checkbox]):not([type=hidden]), .account-form select, .account-form textarea, .account-inline input:not([type=hidden]), .library-filter input {
   box-sizing: border-box; width: 100%; min-height: 46px; padding: 10px 13px; border: 1px solid #c8cec3; border-radius: 8px; background: white; font: inherit; color: inherit;
 }
 .account-form input::placeholder, .library-filter input::placeholder { color: #899087; }
@@ -71,16 +71,19 @@
 .account-filters div { display: flex; gap: 14px; }
 .account-filters dt { font-weight: 600; flex: none; }
 .account-filters dd { margin: 0; overflow-wrap: anywhere; }
+.account-history-page .account-tabs { flex-wrap: wrap; row-gap: 0; }
+.account-history-section + .account-history-section { margin-top: 36px; }
 .account-history-list .account-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; }
 .account-history-list .account-actions { grid-column: 2; grid-row: 1 / span 4; align-self: center; justify-content: flex-end; }
-.account-history-list h2 { font-size: 18px; margin-bottom: 6px; }
+.account-history-list h2, .account-history-list h3 { font-size: 18px; margin-bottom: 6px; }
+.account-history-list .app-reading-progress { max-width: 220px; font-size: 13px; }
 .account-history-list .account-muted { font-size: 13px; margin-bottom: 4px; }
 .account-history-list .account-filters { margin-bottom: 0; }
 .account-history-tools { margin-top: 24px; padding: 12px 20px; border: 1px solid var(--account-line); border-radius: 12px; }
 .account-history-tools > p { font-size: 14px; }
 .account-history-tools[open] { padding-bottom: 20px; }
 .account-empty { padding: 64px 24px; color: var(--account-muted); text-align: center; border: 1px dashed #cdd5c6; border-radius: 16px; background: #fafbf5; }
-.account-empty h2 { color: var(--account-ink); margin-bottom: 8px; }
+.account-empty h2, .account-empty h3 { color: var(--account-ink); margin-bottom: 8px; }
 .account-empty p { max-width: 470px; margin: 0 auto 24px; }
 .account-empty-mark { display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; margin: 0 auto 20px; border-radius: 18px; background: #e8eee1; color: #55744e; }
 .account-empty-mark svg { width: 30px; height: 30px; }

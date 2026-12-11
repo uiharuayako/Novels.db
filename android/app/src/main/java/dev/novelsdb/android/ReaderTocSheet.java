@@ -316,7 +316,10 @@ final class ReaderTocSheet {
     }
 
     void switchToTab(int tab) {
-        if (activeTab == tab) return;
+        if (activeTab == tab) {
+            if (tab == TAB_CHAPTERS) scrollToActiveChapter();
+            return;
+        }
         activeTab = tab;
         if (tab == TAB_BOOKS && !folderRequested) {
             folderRequested = true;
@@ -382,7 +385,7 @@ final class ReaderTocSheet {
             for (int i = 0; i < n; i++) {
                 int idx = reverseChapters ? (n - 1 - i) : i;
                 ReaderText.Row row = chapters.get(idx);
-                display.add(new DisplayRow(row.title(), "", idx == activeChapterIdx, false, idx));
+                display.add(new DisplayRow(row.title(), "", "", idx == activeChapterIdx, false, idx));
             }
             emptyNotice.setText("暂无目录");
         } else if (activeTab == TAB_BOOKS) {
@@ -392,7 +395,10 @@ final class ReaderTocSheet {
             for (int i = 0; i < n; i++) {
                 int idx = reverseBooks ? (n - 1 - i) : i;
                 FolderRow row = folderRows.get(idx);
-                display.add(new DisplayRow(row.title(), row.subtitle(), row.active(), false, idx));
+                String pill = row.active() ? "当前阅读" : (row.downloaded() ? "已下载" : "在线");
+                String sub = row.active() || row.subtitle().equals("已下载到本地") || row.subtitle().equals("在线 · 点击下载后阅读")
+                    ? "" : row.subtitle();
+                display.add(new DisplayRow(row.title(), sub, pill, row.active(), false, idx));
             }
             emptyNotice.setText(folderStatus);
         } else {
@@ -402,7 +408,7 @@ final class ReaderTocSheet {
                 ReaderStyle.Bookmark bm = bookmarks.get(i);
                 String title = bm.chapter().isEmpty() ? bm.excerpt() : bm.chapter();
                 String sub = bm.chapter().isEmpty() ? "" : bm.excerpt();
-                display.add(new DisplayRow(title.isEmpty() ? "书签" : title, sub, false, true, i));
+                display.add(new DisplayRow(title.isEmpty() ? "书签" : title, sub, "", false, true, i));
             }
             emptyNotice.setText("还没有书签\n点击右上角「+ 添加书签」保存当前阅读位置");
         }
@@ -493,7 +499,8 @@ final class ReaderTocSheet {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
-    private record DisplayRow(String title, String subtitle, boolean active, boolean deletable, int sourceIndex) {}
+    private record DisplayRow(String title, String subtitle, String badge,
+                              boolean active, boolean deletable, int sourceIndex) {}
 
     private final class TocAdapter extends BaseAdapter {
         private List<DisplayRow> items = Collections.emptyList();
@@ -516,7 +523,12 @@ final class ReaderTocSheet {
                 LinearLayout content = new LinearLayout(context);
                 content.setOrientation(LinearLayout.HORIZONTAL);
                 content.setGravity(Gravity.CENTER_VERTICAL);
-                content.setPadding(dp(16), dp(13), dp(26), dp(13));
+                content.setPadding(dp(12), dp(13), dp(26), dp(13));
+
+                View bar = new View(context);
+                LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(3), dp(18));
+                barLp.setMarginEnd(dp(8));
+                content.addView(bar, barLp);
 
                 LinearLayout textCol = new LinearLayout(context);
                 textCol.setOrientation(LinearLayout.VERTICAL);
@@ -533,6 +545,13 @@ final class ReaderTocSheet {
                 textCol.addView(sub, -1, -2);
                 content.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
+                TextView badge = new TextView(context);
+                badge.setTextSize(11);
+                badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+                LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(-2, -2);
+                badgeLp.setMarginStart(dp(8));
+                content.addView(badge, badgeLp);
+
                 TextView remove = new TextView(context);
                 remove.setText("×");
                 remove.setTextSize(18);
@@ -547,16 +566,21 @@ final class ReaderTocSheet {
                 divLp.setMargins(dp(16), 0, dp(16), 0);
                 row.addView(divider, divLp);
 
-                holder = new RowHolder(row, title, sub, remove, divider);
+                holder = new RowHolder(row, bar, title, sub, badge, remove, divider);
                 row.setTag(holder);
             } else {
                 holder = (RowHolder) convertView.getTag();
             }
 
             DisplayRow item = items.get(position);
+            int accentColor = ink ? style.chromeText(ink)
+                : (style.isDark(ink) ? 0xFF6BA3FF : 0xFF2B7AF6);
+            holder.bar.setVisibility(item.active ? View.VISIBLE : View.INVISIBLE);
+            holder.bar.setBackground(ReaderIcons.pillDrawable(accentColor, dp(2), 0, 0));
+
             holder.title.setText(item.title);
             holder.title.setTypeface(item.active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            holder.title.setTextColor(style.chromeText(ink));
+            holder.title.setTextColor(item.active ? accentColor : style.chromeText(ink));
 
             if (item.subtitle.isEmpty()) {
                 holder.sub.setVisibility(View.GONE);
@@ -564,6 +588,21 @@ final class ReaderTocSheet {
                 holder.sub.setVisibility(View.VISIBLE);
                 holder.sub.setText(item.subtitle);
                 holder.sub.setTextColor(style.chromeMuted(ink));
+            }
+
+            if (item.badge.isEmpty()) {
+                holder.badge.setVisibility(View.GONE);
+            } else {
+                holder.badge.setVisibility(View.VISIBLE);
+                holder.badge.setText(item.badge);
+                if (item.active) {
+                    holder.badge.setBackground(ReaderIcons.pillDrawable(
+                        ink ? style.activePillBg(ink) : accentColor, dp(10), 0, 0));
+                    holder.badge.setTextColor(0xFFFFFFFF);
+                } else {
+                    holder.badge.setBackground(ReaderIcons.pillDrawable(style.pillBg(ink), dp(10), 0, 0));
+                    holder.badge.setTextColor(style.chromeMuted(ink));
+                }
             }
 
             if (item.deletable) {
@@ -580,5 +619,6 @@ final class ReaderTocSheet {
         }
     }
 
-    private record RowHolder(View root, TextView title, TextView sub, TextView remove, View divider) {}
+    private record RowHolder(View root, View bar, TextView title, TextView sub, TextView badge,
+                             TextView remove, View divider) {}
 }

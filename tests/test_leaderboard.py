@@ -51,35 +51,33 @@ def test_rolling_windows_count_only_direct_non_root_folders_before_limiting(site
     missing = add_file(site, client, 'gone.txt')
     old = add_file(site, client, 'series/left/old.txt')
     (site.books / 'gone.txt').unlink()
-    assert '这个时段还没有阅读记录' in client.get('/leaderboard').text
+    assert '这个时段暂无上榜记录。' in client.get('/leaderboard').text
 
     now = time.time()
     clock = SimpleNamespace(time=lambda: now)
     monkeypatch.setattr(accounts, 'time', clock)
     for doc, age in [(first, 0), (first, 1), (first, accounts.DAY),
-                     (second, accounts.DAY + 1), (second, 7 * accounts.DAY),
-                     (parent_book, 0), (direct, 0), (old, 7 * accounts.DAY + 1),
-                     (hidden, 0), (missing, 0)]:
+                     (second, 0), (second, 7 * accounts.DAY), (second, 7 * accounts.DAY + 1),
+                     (parent_book, 0), (direct, 0), (direct, 1), (old, 7 * accounts.DAY + 1),
+                     (hidden, 0), (hidden, 1), (missing, 0), (missing, 1)]:
         clock.time = lambda age=age: now - age
         site.store.record_reading_open(doc['id'], uuid4().hex)
     clock.time = lambda: now
 
     base = site.books.name
     assert rows(client, 'files', 'all') == [
-        ('same.txt', 'series/left', 3), ('same.txt', base + '/series-old/left', 2),
-        ('old.txt', 'series/left', 1), ('root.txt', base, 1),
-        ('standalone.txt', base + '/series-old', 1)]
+        ('same.txt', base + '/series-old/left', 3), ('same.txt', 'series/left', 3),
+        ('root.txt', base, 2)]
     assert rows(client, 'files', 'day') == [
-        ('same.txt', 'series/left', 3), ('root.txt', base, 1),
-        ('standalone.txt', base + '/series-old', 1)]
+        ('same.txt', 'series/left', 3), ('root.txt', base, 2)]
     assert rows(client, 'files', 'week') == [
-        ('same.txt', 'series/left', 3), ('same.txt', base + '/series-old/left', 2),
-        ('root.txt', base, 1), ('standalone.txt', base + '/series-old', 1)]
-    other_leaf = ('left', base + '/series-old/left', 2)
-    parent = ('series-old', base + '/series-old', 1)
-    assert rows(client, 'folders', 'all') == [('left', 'series/left', 4), other_leaf, parent]
-    assert rows(client, 'folders', 'day') == [('left', 'series/left', 3), parent]
-    assert rows(client, 'folders', 'week') == [('left', 'series/left', 3), other_leaf, parent]
+        ('same.txt', 'series/left', 3), ('root.txt', base, 2),
+        ('same.txt', base + '/series-old/left', 2)]
+    assert rows(client, 'folders', 'all') == [
+        ('left', 'series/left', 4), ('left', base + '/series-old/left', 3)]
+    assert rows(client, 'folders', 'day') == [('left', 'series/left', 3)]
+    assert rows(client, 'folders', 'week') == [
+        ('left', 'series/left', 3), ('left', base + '/series-old/left', 2)]
 
     monkeypatch.setattr(site.module, 'LEADERBOARD_LIMIT', 1)
     assert len(rows(client)) == 1
@@ -87,6 +85,33 @@ def test_rolling_windows_count_only_direct_non_root_folders_before_limiting(site
     client.get('/files', dict(path=str(nested)))
     client.get('/api/files', dict(path=str(nested)))
     assert rows(client, 'folders') == [('left', 'series/left', 4)]
+
+
+def test_folders_sum_single_reads_before_applying_threshold(site):
+    client = client_for(site, prefix='/library')
+    for relative in ('series/first.txt', 'series/second.txt', 'other/only.txt'):
+        document = add_file(site, client, relative)
+        site.store.record_reading_open(document['id'], uuid4().hex)
+
+    assert rows(client) == []
+    assert '这个时段暂无上榜记录。' in client.get('/leaderboard', {'kind': 'files'}).text
+    assert rows(client, 'folders') == [('series', site.books.name + '/series', 2)]
+
+
+def test_both_leaderboards_limit_sorted_results_to_thirty(site):
+    client = client_for(site, prefix='/library')
+    entries = [(f'folder-{index:02}', f'book-{index:02}.txt', 2) for index in range(30)]
+    most_read = ('folder-30', 'book-30.txt', 3)
+    for folder, book, reads in [most_read, *reversed(entries)]:
+        document = add_file(site, client, f'{folder}/{book}')
+        for _ in range(reads):
+            site.store.record_reading_open(document['id'], uuid4().hex)
+
+    expected = [most_read, *entries[:29]]
+    assert rows(client) == [(book, f'{site.books.name}/{folder}', reads)
+                            for folder, book, reads in expected]
+    assert rows(client, 'folders') == [(folder, f'{site.books.name}/{folder}', reads)
+                                       for folder, _, reads in expected]
 
 
 @pytest.mark.parametrize('include_parent', [False, True])
@@ -99,12 +124,13 @@ def test_file_root_does_not_rank_its_parent(site, include_parent):
     client = client_for(site, prefix='/library')
     document = add_file(site, client, relative)
     book = client.get('/api/reader/book', dict(document_id=document['id'])).json['book']
-    post_json(client, '/api/reader/open', {'handle': book['openHandle'], 'read_id': uuid4().hex})
+    for _ in range(2):
+        post_json(client, '/api/reader/open', {'handle': book['openHandle'], 'read_id': uuid4().hex})
 
-    assert rows(client) == [(path.name, path.parent.name if include_parent else '', 1)]
+    assert rows(client) == [(path.name, path.parent.name if include_parent else '', 2)]
     assert rows(client, 'folders') == []
     if not include_parent:
-        assert path.parent.name not in client.get('/leaderboard').text
+        assert path.parent.name not in client.get('/leaderboard', {'kind': 'files'}).text
         client.get('/api/files', dict(path=str(path.parent)), status=403)
 
 
@@ -204,36 +230,40 @@ def test_browser_navigation_and_reflow_count_only_real_opens(site):
         page.goto(origin + '/files')
         page.get_by_label('站点导航', exact=True).click()
         page.get_by_role('navigation', name='主要导航').get_by_role('link', name='排行榜').click()
-        page.get_by_text('这个时段还没有阅读记录。').wait_for()
+        page.get_by_text('这个时段暂无上榜记录。').wait_for()
+        kinds = page.get_by_role('navigation', name='榜单类型')
+        folders_link = kinds.get_by_role('link', name='文件夹', exact=True)
+        files_link = kinds.get_by_role('link', name='文件', exact=True)
+        week_link = page.get_by_role('link', name='七日榜', exact=True)
+        day_link = page.get_by_role('link', name='一日榜', exact=True)
+        assert kinds.get_by_role('link').all_text_contents() == ['文件夹', '文件']
+        assert folders_link.get_attribute('aria-current') == 'page'
+        assert page.get_by_role('link', name='总榜', exact=True).get_attribute('aria-current') == 'page'
 
         folder_reader = origin + '/reader?mode=folder&document_id=' + first['id']
         with page.expect_response('**/api/reader/open'):
             page.goto(folder_reader)
         rendered = page.locator('#page-area[data-opened-document]')
         rendered.wait_for()
-        assert rows(client) == [('one.txt', site.books.name + '/browser-test', 1)]
+        assert rows(client) == []
+        counts = site.store.reading_open_counts(first['library_key'])
+        assert [(doc['id'], doc['reads']) for doc in counts] == [(first['id'], 1)]
 
         # Changing device input mode triggers openIndex for the current book.
         page.evaluate("Object.defineProperty(navigator, 'maxTouchPoints', {value: 1})")
         with page.expect_response('**/api/reader/progress/' + first['id']):
             page.set_viewport_size({'width': 380, 'height': 760})
         rendered.wait_for()
-        assert rows(client) == [('one.txt', site.books.name + '/browser-test', 1)]
+        counts = site.store.reading_open_counts(first['library_key'])
+        assert [(doc['id'], doc['reads']) for doc in counts] == [(first['id'], 1)]
 
         with page.expect_response('**/api/reader/open'):
             page.locator('#reader-next-book').click()
         with page.expect_response('**/api/reader/open'):
             page.locator('#reader-prev-book').click()
-        assert rows(client) == [
-            ('one.txt', site.books.name + '/browser-test', 2),
-            ('two.txt', site.books.name + '/browser-test', 1)]
+        assert rows(client) == [('one.txt', site.books.name + '/browser-test', 2)]
 
         page.goto(origin + '/leaderboard')
-        page.get_by_role('link', name='七日榜', exact=True).click()
-        page.get_by_role('link', name='文件夹', exact=True).click()
-        page.get_by_role('link', name='一日榜', exact=True).click()
-        assert page.get_by_role('link', name='文件夹', exact=True).get_attribute('aria-current') == 'page'
-        assert page.get_by_role('link', name='一日榜', exact=True).get_attribute('aria-current') == 'page'
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         folder_list = page.get_by_role('list', name='阅读次数排名')
         assert folder_list.get_by_role('listitem').count() == 1
@@ -242,6 +272,13 @@ def test_browser_navigation_and_reflow_count_only_real_opens(site):
         assert rows(client, 'folders', 'day')[0][2] == 3
 
         page.goto(origin + '/leaderboard')
+        week_link.click()
+        assert folders_link.get_attribute('aria-current') == 'page'
+        files_link.click()
+        assert week_link.get_attribute('aria-current') == 'page'
+        day_link.click()
+        assert files_link.get_attribute('aria-current') == 'page'
+        assert day_link.get_attribute('aria-current') == 'page'
         with page.expect_response('**/api/reader/open'):
             page.get_by_role('link', name='one.txt', exact=False).click()
         assert rows(client)[0][2] == 3

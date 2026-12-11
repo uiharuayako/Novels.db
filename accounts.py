@@ -1106,8 +1106,29 @@ class Store:
         now = time.time()
         arguments = (now - 365 * DAY, user_id, now - 180 * DAY) + ((after[0], after[0], after[1]) if after else ()) + (limit + 1,)
         with self._connection() as connection:
-            rows = connection.execute("SELECT r.*,d.title,d.format,d.source_path,d.content_version,p.progress,p.revision FROM reading_history r JOIN document_refs d ON d.id=r.document_id LEFT JOIN reading_progress p ON p.user_id=r.user_id AND p.document_id=r.document_id AND (p.updated_at>? OR " + _shelf_protects_progress("p") + ") WHERE r.user_id=? AND r.last_opened_at>?" + where + " ORDER BY r.last_opened_at DESC,r.id DESC LIMIT ?", arguments).fetchall()
+            rows = connection.execute("""
+                SELECT r.*,d.title,d.format,d.source_path,d.content_version,p.revision,
+                       CASE WHEN p.origin!='import' THEN p.progress END AS progress
+                FROM reading_history r JOIN document_refs d ON d.id=r.document_id
+                LEFT JOIN reading_progress p ON p.user_id=r.user_id AND p.document_id=r.document_id
+                     AND (p.updated_at>? OR """ + _shelf_protects_progress("p") + """)
+                WHERE r.user_id=? AND r.last_opened_at>?""" + where +
+                " ORDER BY r.last_opened_at DESC,r.id DESC LIMIT ?", arguments).fetchall()
         return self._paged(rows, limit, "last_opened_at", _document_summary)
+
+    def list_reading_progress(self, user_id, limit=20, cursor=None):
+        limit, after = self._page(limit, cursor)
+        where = " AND (p.updated_at<? OR (p.updated_at=? AND p.document_id<?))" if after else ""
+        arguments = (user_id, time.time() - 365 * DAY) + ((after[0], after[0], after[1]) if after else ()) + (limit + 1,)
+        with self._connection() as connection:
+            rows = connection.execute("""
+                SELECT p.document_id AS id,p.document_id,p.updated_at,p.revision,d.title,d.format,d.source_path,
+                       CASE WHEN p.origin!='import' THEN p.progress END AS progress
+                FROM reading_progress p JOIN document_refs d ON d.id=p.document_id
+                WHERE p.user_id=? AND p.revision>0 AND (p.updated_at>? OR
+                """ + _shelf_protects_progress("p") + ")" + where +
+                " ORDER BY p.updated_at DESC,p.document_id DESC LIMIT ?", arguments).fetchall()
+        return self._paged(rows, limit, "updated_at", _document_summary)
 
     def delete_reading(self, user_id, document_id=None, clear_progress=False):
         with self._connection(write=True) as connection:

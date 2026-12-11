@@ -30,7 +30,7 @@
     %end
   </ol>
   %else:
-  <p class="leaderboard-empty">这个时段还没有阅读记录。</p>
+  <p class="leaderboard-empty">这个时段暂无上榜记录。</p>
   %end
 </main>
 %include('footer')

@@ -15,7 +15,13 @@
       "novels.openDiscovery",
       "novels.openFile",
       "novels.openBook",
-      "novels.manageBook"
+      "novels.manageBook",
+      "novels.openShelfGroup",
+      "novels.createShelfGroup",
+      "novels.shelfSort",
+      "novels.shelfItemMenu",
+      "novels.shelfGroupMenu",
+      "novels.shelfBatchAction"
     ]
   }
 }

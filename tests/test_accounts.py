@@ -343,9 +343,17 @@ def test_import_has_no_fabricated_reading_time_and_preserves_existing(store, use
     progress = store.import_progress(uid, document["id"], {"chunkIndex": 3}, epoch)
     assert progress["origin"] == "import" and progress["imported_at"]
     assert store.list_readings(uid)["items"] == []
+    saved = store.list_reading_progress(uid)["items"]
+    assert [(item["document_id"], item["progress"]) for item in saved] == [(document["id"], None)]
     with pytest.raises(ConflictError):
         store.import_progress(uid, document["id"], {"chunkIndex": 0}, epoch)
     assert store.get_progress(uid, document["id"])["position"]["chunkIndex"] == 3
+
+    opened(store, uid, document["id"])
+    store.save_progress(uid, document["id"], {"chunkIndex": 2}, progress["revision"], "tab", 1, epoch, progress=50)
+    store.import_progress(uid, document["id"], {"chunkIndex": 5}, epoch, overwrite=True)
+    assert store.list_reading_progress(uid)["items"][0]["progress"] is None
+    assert store.list_readings(uid)["items"][0]["progress"] is None
 
 
 def test_shelf_does_not_create_reading_and_protects_saved_progress(store, users, document):
@@ -443,6 +451,8 @@ def test_folder_shelf_protects_only_its_account_library_and_descendants(store, u
     assert store.get_progress(uid, sibling["id"]) is None
     assert store.get_progress(uid, foreign["id"]) is None
     assert store.get_progress(other, document["id"]) is None
+    assert {item["document_id"] for item in store.list_reading_progress(uid)["items"]} == {document["id"], nested["id"]}
+    assert store.list_reading_progress(other)["items"] == []
     if maintenance == "cleanup":
         store.cleanup()
     else:
@@ -500,6 +510,29 @@ def test_pagination_is_stable_and_bounded(store, users):
             store.list_searches(uid, cursor=cursor)
     with pytest.raises(ValidationError):
         store.list_searches(uid, limit=101)
+
+
+def test_saved_progress_paginates_by_update_and_document_id(store, users, document):
+    uid = users[0]["id"]
+    ids = [store.register_document("library", "file://" + path, path, format="txt")["id"]
+           for path in ("/books/newer.txt", "/books/other.txt", "/books/opened.txt")]
+    newer, other, placeholder = ids
+    current = opened(store, uid, document["id"])
+    epoch = current["settings"]["progress_epoch"]
+    store.save_progress(uid, document["id"], {"chunkIndex": 0}, 0, "tab", 1, epoch, progress=0)
+    store.import_progress(uid, other, {"chunkIndex": 3}, epoch)
+    store.import_progress(uid, newer, {"chunkIndex": 2}, epoch)
+    opened(store, uid, placeholder)
+    with sqlite3.connect(store.path) as connection:
+        connection.execute("UPDATE reading_progress SET updated_at=? WHERE document_id IN (?,?)",
+                           (time.time() - 60, document["id"], other))
+    page = store.list_reading_progress(uid, limit=1)
+    assert [item["document_id"] for item in page["items"]] == [newer]
+    page = store.list_reading_progress(uid, limit=1, cursor=page["next_cursor"])
+    last = store.list_reading_progress(uid, limit=1, cursor=page["next_cursor"])
+    expected = sorted([(document["id"], 0), (other, None)], reverse=True)
+    assert [(item["document_id"], item["progress"]) for item in page["items"] + last["items"]] == expected
+    assert last["next_cursor"] is None
 
 
 def test_online_backup_restore_invalidates_sessions_and_generations(store, users, document, tmp_path):

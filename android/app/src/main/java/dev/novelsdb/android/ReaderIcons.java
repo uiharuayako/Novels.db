@@ -204,20 +204,18 @@ final class ReaderIcons {
         if (isNight) return brightness(context, color, true);
         return new BaseIcon(context, 22, 22, color) {
             private final Path moon = new Path();
-            private final RectF outer = new RectF();
-            private final RectF inner = new RectF();
+            private final Path outerPath = new Path();
+            private final Path innerPath = new Path();
 
             @Override public void draw(Canvas canvas) {
                 Rect b = getBounds();
                 float cx = b.exactCenterX();
                 float cy = b.exactCenterY();
-                float r = 8.0f * dp;
-                outer.set(cx - r, cy - r, cx + r, cy + r);
-                inner.set(cx - r * 0.45f, cy - r * 1.15f, cx + r * 1.15f, cy + r * 0.45f);
-                moon.reset();
-                moon.addArc(outer, -45, 270);
-                moon.arcTo(inner, 145, -195);
-                moon.close();
+                outerPath.reset();
+                innerPath.reset();
+                outerPath.addCircle(cx, cy, 8.3f * dp, Path.Direction.CW);
+                innerPath.addCircle(cx + 3.5f * dp, cy - 2.3f * dp, 7.3f * dp, Path.Direction.CW);
+                moon.op(outerPath, innerPath, Path.Op.DIFFERENCE);
                 canvas.drawPath(moon, stroke);
             }
         };
@@ -446,6 +444,161 @@ final class ReaderIcons {
             }
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
         };
+    }
+
+    static Drawable chevronDown(Context context, int color) {
+        return new BaseIcon(context, 20, 20, color) {
+            private final Path path = new Path();
+
+            @Override public void draw(Canvas canvas) {
+                Rect b = getBounds();
+                float cx = b.exactCenterX();
+                float cy = b.exactCenterY();
+                float s = Math.min(b.width(), b.height()) / 20f;
+                path.reset();
+                path.moveTo(cx - 5.5f * s, cy - 2.2f * s);
+                path.lineTo(cx, cy + 3.2f * s);
+                path.lineTo(cx + 5.5f * s, cy - 2.2f * s);
+                stroke.setStrokeWidth(1.75f * dp);
+                canvas.drawPath(path, stroke);
+            }
+        };
+    }
+
+    static Drawable flipModePreview(Context context, ReaderStyle.FlipMode mode,
+                                    int fg, int muted, int paperBg, int cardBg) {
+        return new BaseIcon(context, 56, 72, fg) {
+            private final RectF card = new RectF();
+            private final RectF line = new RectF();
+            private final Path path = new Path();
+            private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint mutedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            {
+                cardPaint.setStyle(Paint.Style.FILL);
+                mutedPaint.setStyle(Paint.Style.FILL);
+                mutedPaint.setColor(muted);
+                mutedPaint.setAlpha(95);
+            }
+
+            private void drawLines(Canvas canvas, float left, float top, float width, int count, float gap) {
+                float h = 2.6f * dp;
+                for (int i = 0; i < count; i++) {
+                    float w = i == count - 1 ? width * 0.65f : width;
+                    line.set(left, top + i * gap, left + w, top + i * gap + h);
+                    canvas.drawRoundRect(line, h / 2f, h / 2f, mutedPaint);
+                }
+            }
+
+            private void drawLeftArrow(Canvas canvas, float cx, float cy) {
+                stroke.setColor(muted);
+                stroke.setStrokeWidth(1.3f * dp);
+                canvas.drawLine(cx - 5f * dp, cy, cx + 5f * dp, cy, stroke);
+                path.reset();
+                path.moveTo(cx - 1.5f * dp, cy - 3f * dp);
+                path.lineTo(cx - 5f * dp, cy);
+                path.lineTo(cx - 1.5f * dp, cy + 3f * dp);
+                canvas.drawPath(path, stroke);
+            }
+
+            @Override public void draw(Canvas canvas) {
+                Rect b = getBounds();
+                float l = b.left + 4f * dp;
+                float t = b.top + 4f * dp;
+                float r = b.right - 4f * dp;
+                float bt = b.bottom - 4f * dp;
+                float rad = 4f * dp;
+
+                cardPaint.setColor(paperBg);
+                card.set(l, t, r, bt);
+                canvas.drawRoundRect(card, rad, rad, cardPaint);
+
+                switch (mode) {
+                    case SIMULATION -> {
+                        drawLines(canvas, l + 6f * dp, t + 9f * dp, (r - l) - 12f * dp, 4, 6.2f * dp);
+                        // Curled bottom-right corner
+                        float fold = 15f * dp;
+                        path.reset();
+                        path.moveTo(r - fold, bt);
+                        path.lineTo(r, bt - fold);
+                        path.lineTo(r, bt);
+                        path.close();
+                        cardPaint.setColor(cardBg);
+                        canvas.drawPath(path, cardPaint);
+
+                        path.reset();
+                        path.moveTo(r - fold, bt);
+                        path.quadTo(r - fold * 0.7f, bt - fold * 0.7f, r, bt - fold);
+                        path.lineTo(r - fold, bt - fold);
+                        path.close();
+                        mutedPaint.setAlpha(60);
+                        canvas.drawPath(path, mutedPaint);
+                        mutedPaint.setAlpha(95);
+                        drawLeftArrow(canvas, l + 13f * dp, bt - 9f * dp);
+                    }
+                    case COVER -> {
+                        // Underlying shadow strip on right
+                        cardPaint.setColor(muted);
+                        cardPaint.setAlpha(36);
+                        card.set(r - 9f * dp, t, r, bt);
+                        canvas.drawRoundRect(card, rad, rad, cardPaint);
+                        // Overlapping front page
+                        cardPaint.setColor(paperBg);
+                        cardPaint.setAlpha(255);
+                        card.set(l, t, r - 6f * dp, bt);
+                        canvas.drawRoundRect(card, rad, rad, cardPaint);
+                        stroke.setColor(muted);
+                        stroke.setAlpha(90);
+                        stroke.setStrokeWidth(1f * dp);
+                        canvas.drawLine(r - 6f * dp, t + 2f * dp, r - 6f * dp, bt - 2f * dp, stroke);
+                        stroke.setAlpha(255);
+                        drawLines(canvas, l + 6f * dp, t + 9f * dp, (r - l) - 18f * dp, 4, 6.2f * dp);
+                        drawLeftArrow(canvas, l + 13f * dp, bt - 9f * dp);
+                    }
+                    case SCROLL -> {
+                        float midY = (t + bt) * 0.5f;
+                        drawLines(canvas, l + 6f * dp, t + 7f * dp, (r - l) - 12f * dp, 2, 5.5f * dp);
+                        drawLines(canvas, l + 6f * dp, midY + 9f * dp, (r - l) - 12f * dp, 2, 5.5f * dp);
+                        stroke.setColor(muted);
+                        stroke.setStrokeWidth(1.25f * dp);
+                        float ax = l + 11f * dp;
+                        canvas.drawLine(ax, midY - 12f * dp, ax, midY + 12f * dp, stroke);
+                        path.reset();
+                        path.moveTo(ax - 3f * dp, midY - 8.5f * dp);
+                        path.lineTo(ax, midY - 12f * dp);
+                        path.lineTo(ax + 3f * dp, midY - 8.5f * dp);
+                        path.moveTo(ax - 3f * dp, midY + 8.5f * dp);
+                        path.lineTo(ax, midY + 12f * dp);
+                        path.lineTo(ax + 3f * dp, midY + 8.5f * dp);
+                        canvas.drawPath(path, stroke);
+                    }
+                    case NONE -> {
+                        drawLines(canvas, l + 6f * dp, t + 11f * dp, (r - l) - 12f * dp, 6, 7.2f * dp);
+                    }
+                    case SLIDE -> {
+                        float midX = (l + r) * 0.5f;
+                        drawLines(canvas, l + 4f * dp, t + 9f * dp, midX - l - 7f * dp, 4, 6.2f * dp);
+                        drawLines(canvas, midX + 3f * dp, t + 9f * dp, r - midX - 7f * dp, 4, 6.2f * dp);
+                        stroke.setColor(muted);
+                        stroke.setAlpha(80);
+                        stroke.setStrokeWidth(1f * dp);
+                        canvas.drawLine(midX, t + 4f * dp, midX, bt - 15f * dp, stroke);
+                        stroke.setAlpha(255);
+                        drawLeftArrow(canvas, midX, bt - 9f * dp);
+                    }
+                }
+            }
+        };
+    }
+
+    static GradientDrawable topShadow(boolean dark) {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] {dark ? 0x44000000 : 0x1A000000, 0x00000000});
+    }
+
+    static GradientDrawable bottomShadow(boolean dark) {
+        return new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+            new int[] {dark ? 0x44000000 : 0x1A000000, 0x00000000});
     }
 
     static GradientDrawable pillDrawable(int bgColor, int radiusPx, int strokeWidthPx, int strokeColor) {
