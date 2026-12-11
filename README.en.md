@@ -150,6 +150,8 @@ Use the updated `compose.yaml`, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in the
 
 As an administrator, open **Recoll 索引 → 增量刷新索引** from the account menu. The background pass scans the primary library's `topdirs`, processes new, changed and moved files, reuses entries for unchanged files, and purges stale paths according to the Recoll configuration. If `idxnoautopurge` is enabled, disable it to purge old paths during refresh. The page shows the outcome.
 
+To refresh one directory, enter its path or choose **刷新此目录的索引** in the file browser. The refresh reads documents in that directory and removes its stale file records. After moving whole directories, select **另外清理主文库中已不存在的目录记录** to remove records under vanished directories using filesystem path checks. Stale records for individual files moved out of still-existing directories outside the selected scope require separate cleanup.
+
 ### Migration, backup and restore
 
 Rehearse with a disposable destination directory and a separate port while keeping the original service running. At final cutover, stop all source workers and export a fresh snapshot so later bookshelf and progress changes are included. Run the following on the source host as the service's OS account, using its actual database path and Python environment:

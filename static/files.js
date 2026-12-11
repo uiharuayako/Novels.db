@@ -9,6 +9,7 @@
   const refresh = browser.querySelector('[data-files-refresh]');
   const retry = browser.querySelector('[data-files-retry]');
   const parent = browser.querySelector('[data-files-parent]');
+  const index = browser.querySelector('[data-files-index]');
   let currentPath = browser.dataset.initialPath;
   let nextCursor = null;
   let controller;
@@ -39,6 +40,7 @@
     if (!cursor) pageNumber = 0;
     next.disabled = true;
     refresh.disabled = true;
+    if (index) index.hidden = true;
     retry.hidden = true;
     list.setAttribute('aria-busy', 'true');
     status.textContent = '正在加载…';
@@ -57,6 +59,10 @@
       crumbs.replaceChildren(...data.breadcrumbs.map(item => directoryLink(item.name, item.path, item.url)));
       parent.hidden = !data.parent;
       if (data.parent) parent.href = data.parent;
+      if (index && data.path) {
+        index.href = index.dataset.filesIndex + '?' + new URLSearchParams({directory: data.path});
+        index.hidden = false;
+      }
       const rows = data.items.map(item => {
         const row = document.createElement('li');
         row.className = 'files-row';

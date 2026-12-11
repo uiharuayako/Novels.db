@@ -35,11 +35,16 @@ def test_browser_lookup_upload_and_read(site, browser, live_origin, width, tmp_p
     page.keyboard.press('Enter')
     page.get_by_role('heading', name='能天使 · 3 个命中文件').wait_for()
     card = page.locator('li').filter(has=page.get_by_role('heading', name='c.txt', exact=True))
-    for label in ('读此文件', '读所在文件夹'):
-        card.get_by_role('link', name=label, exact=True).click()
-        page.frame_locator('#page-area iframe').get_by_text('神里绫华和绫华。能天使能天使去找蕾缪乐。', exact=False).wait_for()
-        page.get_by_role('link', name='返回词库速查').click()
-        page.get_by_role('heading', name='能天使 · 3 个命中文件').wait_for()
+    card.get_by_role('link', name='读此文件', exact=True).click()
+    page.frame_locator('#page-area iframe').get_by_text(
+        '神里绫华和绫华。能天使能天使去找蕾缪乐。', exact=False).wait_for()
+    if page.locator('#reader-toggle-toc').get_attribute('aria-expanded') == 'false':
+        page.get_by_role('button', name='打开或收起阅读导航').click()
+    page.locator('#reader-booklist').get_by_role('button', name='unmatched', exact=False).wait_for()
+    if width < 700:
+        page.locator('#reader-close-sidebar').click()
+    page.get_by_role('link', name='返回词库速查').click()
+    page.get_by_role('heading', name='能天使 · 3 个命中文件').wait_for()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.screenshot(path=str(tmp_path / f'character-lookup-{width}.png'), full_page=True)
     page.close()

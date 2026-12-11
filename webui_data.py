@@ -256,6 +256,12 @@ class ApplicationData:
         return self.store.register_document(**self._path_registration(
             path, title, format, config, ipath, rcludi))
 
+    def reader_directory_document(self, path, config):
+        # A filesystem listing supplies a fallback for unregistered books.
+        return self.store.register_document(**self._path_registration(
+            path, title=os.path.splitext(os.path.basename(path))[0], config=config),
+            keep_metadata=True)
+
     def _path_registration(self, path, title='', format='', config=None, ipath='', rcludi=''):
         config = config or self.webui.get_config()
         path = os.path.realpath(path)
@@ -365,9 +371,10 @@ class ApplicationData:
             'onShelf': self.store.is_on_shelf(auth.current_user()['id'], ref['id']),
         }
 
-    def reader_metadata(self, item, doc=None, config=None, folder_key=None, shelf_document_id=None):
-        ref = self.register_doc(doc, config) if doc is not None else self.register_path(
-            item['path'], item.get('title', ''), item.get('format', ''), config)
+    def reader_metadata(self, item, doc=None, config=None, folder_key=None, shelf_document_id=None, *, ref=None):
+        if ref is None:
+            ref = self.register_doc(doc, config) if doc is not None else self.register_path(
+                item['path'], item.get('title', ''), item.get('format', ''), config)
         item['documentId'] = ref['id']
         item['progressSupported'] = not bool(ref.get('ipath'))
         item['folder_name'] = folder_name(ref['source_path'])
@@ -384,6 +391,9 @@ class ApplicationData:
     def token_for_path(self, path, mimetype='', name='', document_id=None):
         ref = self.document(document_id) if document_id else self.register_path(
             path, name, self.webui.get_reader_format_from_name(name or path, mimetype))
+        return self.reader_token(ref)
+
+    def reader_token(self, ref):
         return auth.sign_payload({'document_id': ref['id']}, 'reader')
 
     def token_payload(self, token):

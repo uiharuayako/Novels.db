@@ -8,7 +8,13 @@
   <section class="files-panel" aria-labelledby="files-heading">
     <div class="files-toolbar">
       <h2 id="files-heading">文库根目录</h2>
-      <div class="files-actions"><a class="app-button app-button-secondary" data-files-parent hidden>返回上级</a><button class="app-button app-button-secondary" type="button" data-files-refresh>重新加载目录</button></div>
+      <div class="files-actions">
+        <a class="app-button app-button-secondary" data-files-parent hidden>返回上级</a>
+        <button class="app-button app-button-secondary" type="button" data-files-refresh>重新加载目录</button>
+        %if account_user()['role'] == 'admin':
+        <a class="app-button app-button-secondary" data-files-index="{{app_url('/admin/index')}}" hidden>刷新此目录的索引</a>
+        %end
+      </div>
     </div>
     <p class="files-hint">按文件系统顺序分批显示，每批最多检查 100 项。翻页替换当前列表，重新加载回到目录开头。</p>
     <p class="files-status" role="status" aria-live="polite">正在加载…</p>
@@ -18,5 +24,5 @@
     <noscript><p>请启用 JavaScript 以按需加载文件列表。</p></noscript>
   </section>
 </main>
-<script defer src="{{app_url('/static/files.js')}}?v=2"></script>
+<script defer src="{{app_url('/static/files.js')}}?v=3"></script>
 %include('footer')

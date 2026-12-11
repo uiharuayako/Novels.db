@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +23,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -541,6 +543,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void show(Screen next, View content) {
+        if (next != Screen.TEXT && textPage != null) textPage.finishMotion();
         if (settingsOpen || (screen == Screen.WEB && next != Screen.WEB && browser != null)) {
             hideKeyboard();
         }
@@ -592,6 +595,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void openSettings() {
         if (settingsOpen || switchingInstance) return;
+        if (textPage != null) textPage.finishMotion();
         if (screen == Screen.WEB && browser != null) hideKeyboard();
         settingsOpen = true;
         updateBrowserVisibility();
@@ -975,6 +979,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void openOffline(Library.Book book) {
+        if (textPage != null) textPage.finishMotion();
         readerReturn = activeTab();
         pages = null;
         textPage = new ReaderPageView(book.name);
@@ -988,7 +993,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         int request = screenVersion;
         view.addOnLayoutChangeListener((changed, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (surface == textPage && pages != null && (r - l != oldR - oldL || b - t != oldB - oldT)) {
-                surface.cancelSlide();
+                surface.finishMotion();
                 pages.measure(view, resumeOffset);
                 refreshPage();
             }
@@ -1018,6 +1023,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private final class ReaderPageView extends FrameLayout {
         private final TextView current = newPage();
         private final TextView adjacent = newPage();
+        private final View edgeShadow = new View(getContext());
         private final LinearLayout topMenu = new LinearLayout(getContext());
         private final LinearLayout bottomMenu = new LinearLayout(getContext());
         private final TextView bookTitle = new TextView(getContext());
@@ -1025,8 +1031,8 @@ public final class MainActivity extends Activity implements Browser.Host {
             closeMenu();
             goBack();
         });
-        private final Button previous = menuButton("上一页", () -> turnOffline(-1));
-        private final Button next = menuButton("下一页", () -> turnOffline(1));
+        private final Button previous = menuButton("上一页", () -> requestTurn(-1));
+        private final Button next = menuButton("下一页", () -> requestTurn(1));
         private final Button settings = menuButton("阅读设置", () -> {
             closeMenu();
             openSettings();
@@ -1038,6 +1044,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         private boolean moved;
         private boolean dragging;
         private boolean tracking;
+        private VelocityTracker velocity;
         private int adjacentDirection;
         private ValueAnimator slide;
 
@@ -1050,6 +1057,12 @@ public final class MainActivity extends Activity implements Browser.Host {
             addView(adjacent, new LayoutParams(-1, -1));
             adjacent.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             adjacent.setVisibility(INVISIBLE);
+            edgeShadow.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {0x32000000, 0x00000000}));
+            edgeShadow.setTranslationZ(dp(2));
+            edgeShadow.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            edgeShadow.setVisibility(INVISIBLE);
+            addView(edgeShadow, new LayoutParams(dp(14), -1));
             addMenus(title);
             updateColors();
         }
@@ -1101,6 +1114,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
         private TextView newPage() {
             TextView view = new TextView(getContext());
+            view.setOutlineProvider(null);
             view.setTextSize(19);
             view.setLineSpacing(dp(3), 1.25f);
             view.setIncludeFontPadding(false);
@@ -1132,16 +1146,21 @@ public final class MainActivity extends Activity implements Browser.Host {
             float dy = event.getY() - startY;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
-                    if (slide != null) slide.end();
+                    finishMotion();
                     startX = event.getX();
                     startY = event.getY();
                     downTime = event.getEventTime();
                     moved = false;
                     dragging = false;
                     tracking = true;
+                    if (!ink) {
+                        velocity = VelocityTracker.obtain();
+                        velocity.addMovement(event);
+                    }
                 }
                 case MotionEvent.ACTION_MOVE -> {
                     if (!tracking) break;
+                    if (velocity != null) velocity.addMovement(event);
                     if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) > touchSlop) {
                         moved = true;
                         dragging = Math.abs(dx) > Math.abs(dy) * 1.3f;
@@ -1150,30 +1169,38 @@ public final class MainActivity extends Activity implements Browser.Host {
                 }
                 case MotionEvent.ACTION_UP -> {
                     if (!tracking) break;
-                    tracking = false;
+                    float speed = 0;
+                    if (velocity != null) {
+                        velocity.addMovement(event);
+                        velocity.computeCurrentVelocity(1000);
+                        speed = dx < 0 ? -velocity.getXVelocity() : velocity.getXVelocity();
+                    }
+                    stopTracking();
                     if (topMenu.getVisibility() == VISIBLE) {
                         closeMenu();
                         break;
                     }
                     if (dragging) {
+                        int direction = dx < 0 ? 1 : -1;
                         boolean commit = Math.abs(dx) >= Math.max(dp(48), getWidth() * 0.12f);
-                        if (ink) {
-                            if (commit) turnOffline(dx < 0 ? 1 : -1);
-                        } else {
+                        if (!ink) {
+                            commit |= Math.abs(dx) >= Math.max(dp(24), touchSlop * 2)
+                                && Math.abs(dx) > Math.abs(dy) * 1.3f && speed >= dp(900);
                             preview(dx);
-                            if (commit && dx < 0 && adjacentDirection == 0) turnOffline(1);
-                            else settle(commit);
                         }
+                        if (adjacentDirection != 0) settle(commit, speed);
+                        else if (commit) commitTurn(direction);
                     } else if (!moved && Math.max(Math.abs(dx), Math.abs(dy)) <= touchSlop
                             && event.getEventTime() - downTime <= ViewConfiguration.getLongPressTimeout()) {
                         float x = event.getX() / getWidth();
                         if (x >= 0.35f && x <= 0.65f) performClick();
-                        else turnOffline(x < 0.25f ? -1 : 1);
+                        else requestTurn(x < 0.25f ? -1 : 1);
                     }
                 }
                 case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                    tracking = false;
-                    settle(false);
+                    if (!tracking) break;
+                    stopTracking();
+                    settle(false, 0);
                 }
                 default -> { }
             }
@@ -1182,31 +1209,60 @@ public final class MainActivity extends Activity implements Browser.Host {
 
         private void preview(float offset) {
             int direction = offset < 0 ? 1 : -1;
-            if (pages == null || !pages.canTurn(direction, current)) {
+            if (offset == 0 || !prepareAdjacent(direction)) {
                 resetPreview();
                 return;
-            }
-            if (adjacentDirection != direction) {
-                adjacent.setText(pages.adjacentContent(direction, current));
-                adjacent.setVisibility(VISIBLE);
-                adjacentDirection = direction;
             }
             positionPages(Math.max(-getWidth(), Math.min(getWidth(), offset)));
         }
 
-        private void positionPages(float offset) {
-            current.setTranslationX(offset);
-            adjacent.setTranslationX(offset + adjacentDirection * getWidth());
+        private boolean prepareAdjacent(int direction) {
+            if (pages == null || getWidth() == 0 || !pages.canTurn(direction, current)) return false;
+            if (adjacentDirection != direction) {
+                adjacent.setText(pages.adjacentContent(direction, current));
+                adjacent.setVisibility(VISIBLE);
+                adjacentDirection = direction;
+                current.setTranslationZ(direction > 0 ? dp(1) : 0);
+                adjacent.setTranslationZ(direction < 0 ? dp(1) : 0);
+            }
+            return true;
         }
 
-        private void settle(boolean commit) {
+        private void positionPages(float offset) {
+            boolean forward = adjacentDirection > 0;
+            // The page underneath stays in place. Only the cover and its edge move.
+            current.setTranslationX(forward ? offset : 0);
+            adjacent.setTranslationX(forward ? 0 : offset - getWidth());
+            edgeShadow.setTranslationX(forward ? getWidth() + offset : offset);
+            edgeShadow.setVisibility(offset == 0 ? INVISIBLE : VISIBLE);
+        }
+
+        private void requestTurn(int direction) {
+            if (textPage != this || !isReading()) return;
+            finishMotion();
+            if (ink || !prepareAdjacent(direction)) {
+                commitTurn(direction);
+                return;
+            }
+            positionPages(0);
+            settle(true, 0);
+        }
+
+        private void settle(boolean commit, float releaseSpeed) {
             int direction = adjacentDirection;
-            if (direction == 0 || slide != null) return;
-            float start = current.getTranslationX();
+            if (direction == 0) return;
+            float start = direction > 0 ? current.getTranslationX() : getWidth() + adjacent.getTranslationX();
             float end = commit ? -direction * getWidth() : 0;
             float distance = Math.abs(end - start);
+            if (distance == 0) {
+                resetPreview();
+                if (commit) commitTurn(direction);
+                return;
+            }
+            float speedFactor = commit ? Math.max(0, Math.min(1, releaseSpeed / dp(2500))) : 0;
+            float duration = 130 + 190 * distance / getWidth();
             slide = ValueAnimator.ofFloat(start, end);
-            slide.setDuration(distance == 0 ? 0 : 130 + Math.round(230 * distance / getWidth()));
+            slide.setDuration(Math.max(95, Math.round(duration / (1 + 0.65f * speedFactor))));
             slide.setInterpolator(new DecelerateInterpolator(1.5f));
             slide.addUpdateListener(animation -> positionPages((float) animation.getAnimatedValue()));
             slide.addListener(new AnimatorListenerAdapter() {
@@ -1214,7 +1270,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                     if (slide != animation) return;
                     slide = null;
                     resetPreview();
-                    if (commit && textPage == ReaderPageView.this) turnOffline(direction);
+                    if (commit) commitTurn(direction);
                 }
             });
             slide.start();
@@ -1223,19 +1279,38 @@ public final class MainActivity extends Activity implements Browser.Host {
         private void resetPreview() {
             adjacentDirection = 0;
             current.setTranslationX(0);
+            current.setTranslationZ(0);
+            adjacent.setTranslationX(0);
+            adjacent.setTranslationZ(0);
             adjacent.setVisibility(INVISIBLE);
+            edgeShadow.setTranslationX(0);
+            edgeShadow.setVisibility(INVISIBLE);
         }
 
-        void cancelSlide() {
+        private void stopTracking() {
             tracking = false;
+            if (velocity != null) {
+                velocity.recycle();
+                velocity = null;
+            }
+        }
+
+        void finishMotion() {
+            stopTracking();
+            if (slide != null) slide.end();
+            resetPreview();
+        }
+
+        private void commitTurn(int direction) {
+            if (textPage == this && screen == Screen.TEXT) turnOffline(direction);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            stopTracking();
             ValueAnimator animation = slide;
             slide = null;
             if (animation != null) animation.cancel();
             resetPreview();
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            cancelSlide();
             super.onDetachedFromWindow();
         }
 
@@ -1259,7 +1334,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
         @Override public boolean performAccessibilityAction(int action, Bundle arguments) {
             if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
-                turnOffline(action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ? -1 : 1);
+                requestTurn(action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ? -1 : 1);
                 return true;
             }
             return super.performAccessibilityAction(action, arguments);
@@ -1268,7 +1343,6 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void turnOffline(int direction) {
         if (pages == null) return;
-        textPage.cancelSlide();
         if (!pages.turn(direction, textPage.current)) {
             if (direction > 0 && canFindNextBook()) openNextBook();
             return;
@@ -1545,7 +1619,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             };
             if (direction != 0) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    if (screen == Screen.TEXT) turnOffline(direction);
+                    if (screen == Screen.TEXT) textPage.requestTurn(direction);
                     else browser.turn(direction);
                 }
                 return true;
@@ -1589,6 +1663,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override protected void onStop() {
+        if (textPage != null) textPage.finishMotion();
         super.onStop();
         if (browser != null) CookieManager.getInstance().flush();
     }

@@ -10,8 +10,11 @@ import shutil
 import subprocess
 import threading
 import time
+from urllib.parse import unquote_to_bytes
 
 from recoll import recoll, rclconfig
+
+from accounts import ValidationError
 
 
 class RefreshUnavailable(RuntimeError):
@@ -68,7 +71,7 @@ class IndexRefresh:
             json.dump(status, stream)
         os.replace(temporary, self.status_path)
 
-    def start(self):
+    def start(self, requested_directory='', clean_missing_directories=False):
         reason = self.unavailable()
         if reason:
             raise RefreshUnavailable(reason)
@@ -79,36 +82,100 @@ class IndexRefresh:
             except BlockingIOError:
                 return
             config = rclconfig.RclConfig(str(self.confdir))
-            roots = [Path(root).expanduser() for root in shlex.split(config.getConfParam('topdirs') or '')]
+            roots = [Path(root).expanduser().resolve() for root in shlex.split(config.getConfParam('topdirs') or '')]
             if not roots or any(not os.access(root, os.R_OK | (os.X_OK if root.is_dir() else 0))
                                 for root in roots):
                 raise RefreshUnavailable('主文库的 topdirs 未配置或无法读取，请检查文库挂载。')
+            directory = None
+            if requested_directory:
+                directory = Path(requested_directory)
+                if not directory.is_absolute():
+                    if len(roots) != 1:
+                        raise ValidationError('文库有多个根目录，请从文件浏览选择目录，或使用绝对路径。')
+                    directory = roots[0] / directory
+                try:
+                    directory = directory.resolve(strict=True)
+                except (OSError, ValueError, RuntimeError) as error:
+                    raise ValidationError('所选目录不存在或不可用。') from error
+                if not any(directory.is_relative_to(root) for root in roots):
+                    raise ValidationError('请选择主文库内的目录。')
+                if not directory.is_dir() or not os.access(directory, os.R_OK | os.X_OK):
+                    raise ValidationError('所选目录不可读取。')
             try:
                 recoll.connect(str(self.confdir))
             except OSError as error:
                 raise RefreshUnavailable('无法打开已有索引，请检查索引格式和读取权限。') from error
             status = {'state': 'running', 'started': int(time.time())}
+            if directory is not None:
+                status['scope'] = str(directory)
             self._save_status(status)
-            thread = threading.Thread(target=self._run, args=(descriptor, status), daemon=True)
+            thread = threading.Thread(target=self._run,
+                                      args=(descriptor, status, directory, roots, clean_missing_directories),
+                                      daemon=True)
             thread.start()
             descriptor = None  # The worker now owns the descriptor.
         finally:
             if descriptor is not None:
                 os.close(descriptor)
 
-    def _run(self, descriptor, status):
+    @staticmethod
+    def _index_paths(database, query):
+        cursor = database.query()
+        cursor.execute(query)
+        while documents := cursor.fetchmany(256):
+            for document in documents:
+                url = document.url or ''
+                if url.startswith('file:///'):
+                    yield Path(os.path.normpath(os.fsdecode(unquote_to_bytes(url[7:]))))
+
+    @staticmethod
+    def _absent(path):
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        return False
+
+    def _missing_document_paths(self, directory, roots, clean_missing_directories):
+        if any(not root.is_dir() or not os.access(root, os.R_OK | os.X_OK) for root in [*roots, directory]):
+            raise OSError('A library directory is inaccessible')
+        database = recoll.connect(str(self.confdir))
+        vanished = set()
+        if clean_missing_directories:
+            vanished = {path for path in self._index_paths(database, 'mime:inode/directory')
+                        if any(root in path.parents for root in roots) and self._absent(path)}
+        missing = vanished.copy()
+        folders = [directory, *(folder for folder in vanished if vanished.isdisjoint(folder.parents))]
+        for folder in folders:
+            escaped = str(folder).replace('\\', '\\\\').replace('"', '\\"')
+            missing.update(path for path in self._index_paths(database, f'dir:"{escaped}"')
+                           if folder in path.parents and self._absent(path))
+        return sorted(path for path in missing if self._absent(path))
+
+    def _run(self, descriptor, status, directory, roots, clean_missing_directories):
         logger = logging.getLogger(__name__)
         try:
             try:
-                result = subprocess.run(
-                    ['recollindex', '-c', str(self.confdir)],
-                    stdin=subprocess.DEVNULL, pass_fds=(descriptor,))
-                status.update(state='failed' if result.returncode else 'succeeded',
-                              returncode=result.returncode)
-                if result.returncode:
-                    logger.error('Recoll incremental refresh exited with code %d', result.returncode)
-            except OSError:
-                logger.exception('Could not start Recoll incremental refresh')
+                command = ['recollindex', '-c', str(self.confdir)]
+                scan = command if directory is None else [*command, '-r', str(directory)]
+                options = {'stdin': subprocess.DEVNULL, 'pass_fds': (descriptor,), 'check': True}
+                subprocess.run(scan, **options)
+                if directory is not None:
+                    missing = [os.fsencode(path) for path in
+                               self._missing_document_paths(directory, roots, clean_missing_directories)]
+                    lines = [path for path in missing if b'\n' not in path]
+                    if lines:
+                        subprocess.run([*command, '-e'], input=b'\n'.join(lines) + b'\n',
+                                       pass_fds=(descriptor,), check=True)
+                    for path in missing:
+                        if b'\n' in path:
+                            subprocess.run([*command, '-e', path], **options)
+                status.update(state='succeeded', returncode=0)
+            except subprocess.CalledProcessError as error:
+                logger.error('Recoll incremental refresh exited with code %d', error.returncode)
+                status.update(state='failed', returncode=error.returncode)
+            except Exception:
+                logger.exception('Recoll incremental refresh failed')
                 status.update(state='failed')
             self._save_status(dict(status, finished=int(time.time())))
         finally:

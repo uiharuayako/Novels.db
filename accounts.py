@@ -778,10 +778,12 @@ class Store:
             connection.execute("UPDATE user_settings SET search_epoch=search_epoch+1,updated_at=? WHERE user_id=?", (time.time(), user_id))
             # Pending requests belonging to any previous generation cannot complete.
 
-    def register_document(self, library_key, source_url, source_path, ipath="", rcludi="", title="", format="", content_version=""):
+    def register_document(self, library_key, source_url, source_path, ipath="", rcludi="", title="", format="",
+                          content_version="", *, keep_metadata=False):
         with self._connection(write=True) as connection:
             return self._register_document(connection, library_key, source_url, source_path,
-                                           ipath, rcludi, title, format, content_version)
+                                           ipath, rcludi, title, format, content_version,
+                                           keep_metadata=keep_metadata)
 
     def register_documents(self, documents):
         """Register a result page with one commit, preserving input order."""
@@ -791,7 +793,8 @@ class Store:
             return [self._register_document(connection, **document) for document in documents]
 
     @staticmethod
-    def _register_document(connection, library_key, source_url, source_path, ipath="", rcludi="", title="", format="", content_version=""):
+    def _register_document(connection, library_key, source_url, source_path, ipath="", rcludi="", title="", format="",
+                           content_version="", *, keep_metadata=False):
         if not all(isinstance(value, str) for value in (library_key, source_url, source_path, ipath, rcludi, title, format, content_version)) or not library_key or not (source_url or source_path):
             raise ValidationError("Invalid document locator")
         if source_path:
@@ -801,12 +804,18 @@ class Store:
             identity = [source_url, ipath]
         locator_key = hashlib.sha256(_json(identity).encode()).hexdigest()
         row = connection.execute("SELECT * FROM document_refs WHERE library_key=? AND locator_key=?", (library_key, locator_key)).fetchone()
+        if keep_metadata and (row["format"] if row else format) not in FORMATS:
+            return None
         if row:
             actual = [row["source_path"], row["ipath"]] if row["source_path"] else [row["source_url"], row["ipath"]]
             if actual != identity:
                 raise ConflictError("Document locator digest collision")
             identifier = row["id"]
-            connection.execute("UPDATE document_refs SET source_url=?,rcludi=?,title=?,format=?,content_version=?,last_verified_at=? WHERE id=?", (source_url, rcludi, title, format.lower(), content_version, time.time(), identifier))
+            if keep_metadata:
+                connection.execute("UPDATE document_refs SET content_version=?,last_verified_at=? WHERE id=?",
+                                   (content_version, time.time(), identifier))
+            else:
+                connection.execute("UPDATE document_refs SET source_url=?,rcludi=?,title=?,format=?,content_version=?,last_verified_at=? WHERE id=?", (source_url, rcludi, title, format.lower(), content_version, time.time(), identifier))
         else:
             identifier = _id()
             connection.execute("INSERT INTO document_refs VALUES(?,?,?,?,?,?,?,?,?,?,?)", (identifier, library_key, locator_key, source_url, source_path, ipath, rcludi, title, format.lower(), content_version, time.time()))

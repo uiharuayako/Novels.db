@@ -15,7 +15,9 @@
     %url = url.replace(dr, prefix)
 %end
 %stable_reader = d.get('document_id') and d.get('reader_resumable', not d.get('ipath'))
+%native_txt = reader_supported and d.get('reader_resumable', not d.get('ipath')) and d.get('reader_format', reader_ext) == 'txt'
 %read_url = app_url('/reader') + '?mode=book&' + (urlencode({'document_id': d['document_id']}) + '&' + reader_return_query if stable_reader else 'resnum=' + str(number-1) + '&' + query_string)
+%folder_url = app_url('/reader') + '?' + urlencode({'mode': 'folder', 'document_id': d.get('document_id')}) + '&' + reader_return_query
 %preview_url = app_url('/preview/' + str(number-1)) + '?' + query_string
 %download_url = app_url('/download/' + str(number-1)) + '?' + query_string
 %title_action = config.get('title_link', 'download')
@@ -41,9 +43,14 @@
   <div class="search-result-url"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11H3V7Z"/></svg><a href="{{os.path.dirname(url)}}" title="{{urllabel}}">{{urllabel}}</a></div>
   %if not config.get('noresultlinks'):
   <div class="search-result-links">
-    %if reader_supported:
+    %if native_txt:
+      <a class="app-result-primary" href="{{read_url}}" target="_blank" rel="noopener" title="在新标签页继续阅读">继续阅读</a>
+      %if d.get('reader_match_term') or d.get('reader_match_page'):
+      <a href="{{read_url}}&{{reader_hit_query}}" target="_blank" rel="noopener" title="在新标签页查看命中">查看命中</a>
+      %end
+    %elif reader_supported:
       %if stable_reader:
-      <a class="app-result-primary" href="{{app_url('/reader')}}?mode=folder&document_id={{d['document_id']}}&{{reader_return_query}}" target="_blank" rel="noopener" title="在新标签页阅读整个文件夹，可继续切换下一章">阅读当前文件夹</a>
+      <a class="app-result-primary" href="{{folder_url}}" target="_blank" rel="noopener" title="在新标签页阅读整个文件夹，可继续切换下一章">阅读当前文件夹</a>
       %if d.get('reader_match_term') or d.get('reader_match_page'):
       <a href="{{read_url}}&{{reader_hit_query}}" target="_blank" rel="noopener" title="在新标签页查看命中">查看命中</a>
       %end
@@ -64,7 +71,11 @@
     %end
     <details class="app-result-more"><summary aria-label="{{d['label']}}的更多操作">更多 <span aria-hidden="true">⌄</span></summary><div class="app-result-menu">
       %if reader_supported and stable_reader:
+      %if native_txt:
+      <a href="{{folder_url}}" target="_blank" rel="noopener">阅读当前文件夹</a>
+      %else:
       <a href="{{read_url}}" target="_blank" rel="noopener">单独阅读此文件</a>
+      %end
       <a href="{{app_url('/shares/new')}}?document_id={{d['document_id']}}">分享此书</a>
       <a href="{{app_url('/shares/new')}}?document_id={{d['document_id']}}&amp;mode=folder">分享当前文件夹</a>
       %end

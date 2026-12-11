@@ -2020,18 +2020,24 @@ const turnPage = async (direction) => {
   }
 };
 
-const turnAndroidPage = (event, direction) => {
-  if (!window.novelsAndroid?.animatePagedSwipe) return turnPage(direction);
+const turnAndroidPage = (event, direction, swipe = false) => {
+  const android = window.novelsAndroid;
+  const animate = android?.animatePagedTurn || (swipe && android?.animatePagedSwipe);
+  if (!isAndroidReader() || !animate) return turnPage(direction);
   const rendition = state.rendition;
-  const { chapterDocIndex, page } = rendition?.getPosition?.() || {};
-  // Saved progress can lag when two swipes advance the live column in quick succession.
-  const currentPage = rendition?.getProgress?.()?.currentPage;
-  return window.novelsAndroid.animatePagedSwipe(event, direction, async () => {
+  const openToken = state.openToken;
+  const sameDocument = () => openToken === state.openToken && rendition === state.rendition
+    && !state.isOpening && isPagedReaderMode(state.readerMode);
+  return animate.call(android, event, direction, async () => {
+    if (!rendition || !sameDocument()) return;
+    const { chapterDocIndex, page } = rendition.getPosition?.() || {};
+    // The saved page can lag behind the live column during successive turns.
+    const currentPage = rendition.getProgress?.()?.currentPage;
     await turnPage(direction);
-    if (rendition !== state.rendition) return false;
-    const position = rendition?.getPosition?.();
+    if (!sameDocument()) return;
+    const position = rendition.getPosition?.();
     if (position && position.chapterDocIndex !== chapterDocIndex) return true;
-    const nextPage = rendition?.getProgress?.()?.currentPage;
+    const nextPage = rendition.getProgress?.()?.currentPage;
     return Number.isFinite(currentPage) && Number.isFinite(nextPage)
       ? nextPage !== currentPage
       : !!position && position.page !== page;
@@ -2133,8 +2139,7 @@ const bindTouchNavigationTarget = (target, widthProvider) => {
       }
       if (state.isOpening || !state.current) return;
       const direction = (horizontalSwipe ? dx > 0 : x < 0.25) ? -1 : 1;
-      if (canPage && horizontalSwipe) void turnAndroidPage(event, direction);
-      else if (canPage) void turnPage(direction);
+      if (canPage) void turnAndroidPage(event, direction, horizontalSwipe);
       else scrollReadingViewport(direction);
       return;
     }
@@ -2200,33 +2205,37 @@ const bindStageNavigation = () => {
   }
 };
 
+const handleReaderKeydown = (event) => {
+  if (!shouldHandleStageKey(event)) return;
+  if (isPagedReaderMode(state.readerMode)) {
+    if (isAndroidReader() && (event.target?.ownerDocument || document).getSelection()?.isCollapsed === false) return;
+    if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      event.preventDefault();
+      void turnAndroidPage(event, -1);
+    } else if (event.key === 'ArrowRight' || event.key === 'PageDown' || (event.key === ' ' && event.currentTarget !== window)) {
+      event.preventDefault();
+      void turnAndroidPage(event, 1);
+    }
+  } else if (event.key === 'PageUp' || (event.key === ' ' && event.shiftKey)) {
+    event.preventDefault();
+    scrollReadingViewport(-1);
+  } else if (event.key === 'PageDown' || event.key === ' ') {
+    event.preventDefault();
+    scrollReadingViewport(1);
+  }
+};
+
 const bindIframeNavigation = () => {
   if (state.chmSandbox) return;
   const iframe = getActiveContentFrame();
   if (!iframe || iframe.dataset.readerBound === 'yes') return;
-  const handleKeydown = (event) => {
-    if (!shouldHandleStageKey(event)) return;
-    if (isPagedReaderMode(state.readerMode) && (event.key === 'ArrowLeft' || event.key === 'PageUp')) {
-      event.preventDefault();
-      void turnPage(-1);
-    } else if (isPagedReaderMode(state.readerMode) && (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ')) {
-      event.preventDefault();
-      void turnPage(1);
-    } else if (!isPagedReaderMode(state.readerMode) && (event.key === 'PageUp' || (event.key === ' ' && event.shiftKey))) {
-      event.preventDefault();
-      scrollReadingViewport(-1);
-    } else if (!isPagedReaderMode(state.readerMode) && (event.key === 'PageDown' || event.key === ' ')) {
-      event.preventDefault();
-      scrollReadingViewport(1);
-    }
-  };
   iframe.addEventListener('load', () => {
-    bindIframeInteractions(iframe.contentDocument, handleKeydown);
+    bindIframeInteractions(iframe.contentDocument, handleReaderKeydown);
     if (state.current && isChmFormat(state.current.format)) {
       handleChmFrameLoad(iframe);
     }
   });
-  bindIframeInteractions(iframe.contentDocument, handleKeydown);
+  bindIframeInteractions(iframe.contentDocument, handleReaderKeydown);
   iframe.dataset.readerBound = 'yes';
 };
 
@@ -3035,7 +3044,13 @@ const openIndex = async (index, { reflow = false } = {}) => {
 const readerItem = (item) => item.readerFormat ? { ...item, sourceFormat: item.format, format: item.readerFormat } : item;
 
 const loadBookMode = async () => {
-  const data = await fetchJson(`${baseApi}/book?${searchParams.toString()}`);
+  const params = new URLSearchParams(searchParams);
+  if (!readerConfig.shared) params.set('include_directory', '1');
+  const data = await fetchJson(`${baseApi}/book?${params.toString()}`);
+  if (data.directory) {
+    await openDirectory(data.directory);
+    return;
+  }
   const book = readerItem(data.book);
   state.items = [book];
   state.currentIndex = 0;
@@ -3047,6 +3062,10 @@ const loadBookMode = async () => {
 
 const loadFolderMode = async () => {
   const data = await fetchJson(`${baseApi}/folder?${searchParams.toString()}`);
+  await openDirectory(data);
+};
+
+const openDirectory = async (data) => {
   if (data.resumeWarning) {
     const warning = document.createElement('div');
     warning.className = 'reader-meta';
@@ -3196,22 +3215,7 @@ window.setInterval(() => {
   if (!document.hidden && !state.isOpening && !accountSync.stopped) persistCurrentPosition();
 }, 6000);
 
-window.addEventListener('keydown', (event) => {
-  if (!shouldHandleStageKey(event)) return;
-  if (isPagedReaderMode(state.readerMode) && (event.key === 'ArrowLeft' || event.key === 'PageUp')) {
-    event.preventDefault();
-    void turnPage(-1);
-  } else if (isPagedReaderMode(state.readerMode) && (event.key === 'ArrowRight' || event.key === 'PageDown')) {
-    event.preventDefault();
-    void turnPage(1);
-  } else if (!isPagedReaderMode(state.readerMode) && (event.key === 'PageUp' || (event.key === ' ' && event.shiftKey))) {
-    event.preventDefault();
-    scrollReadingViewport(-1);
-  } else if (!isPagedReaderMode(state.readerMode) && (event.key === 'PageDown' || event.key === ' ')) {
-    event.preventDefault();
-    scrollReadingViewport(1);
-  }
-});
+window.addEventListener('keydown', handleReaderKeydown);
 
 if (typeof ResizeObserver === 'function') {
   const resizeObserver = new ResizeObserver(() => {
@@ -3576,7 +3580,7 @@ const initializeReadingTools = () => {
   };
   bookEnd = new ReaderBookEnd({ stage, getBoundary: getBookContentBottom,
     getNext: () => state.items[state.currentIndex + 1] || null,
-    isLast: () => mode === 'folder' && !state.folderMeta?.truncated && state.currentIndex === state.items.length - 1,
+    isLast: () => state.folderMeta && !state.folderMeta.truncated && state.currentIndex === state.items.length - 1,
     canInteract: () => !state.isOpening && !state.reflowing && !state.layoutPending && !accountSync.stopped
       && el('reader-settings-panel')?.hidden !== false && !document.querySelector('dialog[open]')
       && (!isMobileViewport() || sidebar.classList.contains('is-hidden')),

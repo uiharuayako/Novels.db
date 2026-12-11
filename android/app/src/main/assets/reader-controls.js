@@ -16,6 +16,8 @@
       let active = document.activeElement;
       while (active?.contentDocument?.activeElement) active = active.contentDocument.activeElement;
       if (active?.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+      if (reader.classList.contains('reader-paged-mode') && (active?.matches('button, a[href]')
+        || active?.ownerDocument.getSelection()?.isCollapsed === false)) return;
       // Use the site's own PageUp / PageDown handlers, including its section and progress logic.
       stage.dispatchEvent(new KeyboardEvent('keydown', {
         key: direction < 0 ? 'PageUp' : 'PageDown', bubbles: true, cancelable: true
@@ -65,23 +67,31 @@
       let slide;
       let releasedSwipe;
       let finishScroll;
+      let pendingTurn;
+      let motionVersion = 0;
       const translation = (offset, paged) => paged ? `${offset}px` : `0px ${offset}px`;
       const duration = (distance, extent) => 145 + 205 * Math.min(1, Math.abs(distance) / Math.max(1, extent));
       const endSlide = (offset, paged) => {
+        slide?.cancel();
+        slide = null;
         if (offset && !settings.ink) {
           slide = stage.animate([{ translate: translation(offset, paged) }, { translate: '0px' }], {
-            duration: duration(offset, paged ? stage.clientWidth : stage.clientHeight),
-            easing: 'cubic-bezier(.215,.61,.355,1)',
+            duration: paged ? 135 + 115 * Math.min(1, Math.abs(offset) / Math.max(1, stage.clientWidth * 0.28))
+              : duration(offset, stage.clientHeight),
+            easing: paged ? 'cubic-bezier(.2,.64,.32,1)' : 'cubic-bezier(.215,.61,.355,1)',
           });
         }
         stage.style.removeProperty('translate');
       };
       finishMotion = () => {
+        motionVersion++;
         releasedSwipe = null;
         finishScroll?.();
-        slide?.cancel();
-        stage.style.removeProperty('translate');
+        endSlide(0, false);
       };
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) finishMotion();
+      });
 
       // The server still decides whether to turn and asks for one viewport of scrolling.
       // Only replace that request's animation when it follows the current Android swipe.
@@ -124,24 +134,43 @@
         frame = requestAnimationFrame(tick);
       };
 
-      settings.animatePagedSwipe = async (event, direction, turn) => {
-        const swipe = releasedSwipe;
-        if (swipe?.event !== event || settings.ink) return turn();
-        swipe.claimed = true;
-        let moved;
-        try {
-          moved = await turn();
-        } finally {
-          if (releasedSwipe === swipe) {
-            releasedSwipe = null;
-            // A paged renderer has one viewport. When its content changes, bring the
-            // new page in from the side where the next page would have been previewed.
-            const remaining = swipe.width - Math.abs(swipe.offset);
-            const offset = moved ? direction * Math.min(swipe.width * 0.35, remaining) : swipe.offset;
-            endSlide(offset, true);
+      settings.animatePagedTurn = (event, direction, turn) => {
+        const swipe = releasedSwipe?.event === event ? releasedSwipe : null;
+        if (swipe) swipe.claimed = true;
+        else finishMotion();
+        const version = motionVersion;
+        const animate = !settings.ink;
+        const documentId = stage.dataset.openedDocument;
+        const run = async () => {
+          let moved;
+          try {
+            moved = await turn();
+          } finally {
+            if (swipe && releasedSwipe === swipe) releasedSwipe = null;
+            if (version === motionVersion) {
+              let offset = 0;
+              if (animate && !settings.ink && stage.dataset.openedDocument === documentId
+                  && reader.classList.contains('reader-paged-mode')) {
+                const width = stage.clientWidth;
+                // With one live viewport, longer previews hand off to a shorter incoming slide.
+                const entry = swipe ? Math.max(width * 0.12, width * 0.28 - Math.abs(swipe.offset) * 0.55) : width * 0.24;
+                if (moved) offset = direction * entry;
+                else if (moved === false) offset = swipe?.offset || 0;
+              }
+              endSlide(offset, true);
+            }
           }
-        }
+        };
+        // Keep the renderer's asynchronous chapter changes in input order. New input
+        // supersedes presentation of earlier turns without dropping their navigation.
+        const next = (pendingTurn ? pendingTurn.then(run, run) : run()).finally(() => {
+          if (pendingTurn === next) pendingTurn = null;
+        });
+        pendingTurn = next;
+        return next;
       };
+      settings.animatePagedSwipe = (event, direction, turn) => releasedSwipe?.event === event && !settings.ink
+        ? settings.animatePagedTurn(event, direction, turn) : turn();
 
       const bind = (target, widthForTarget) => {
         if (bound.has(target)) return;
@@ -161,10 +190,10 @@
           const paged = reader.classList.contains('reader-paged-mode');
           const preview = stage.hasAttribute('data-android-swipe-preview')
             && (paged || !stage.querySelector('.reader-chm-iframe'));
-          gesture = { x, y, time: event.timeStamp, axis: '', offset: 0, paged, preview };
+          gesture = { x, y, time: event.timeStamp, axis: '', offset: 0, paged, preview, version: motionVersion };
         }, { capture: true, passive: true });
         target.addEventListener('touchmove', (event) => {
-          if (!gesture || settings.ink || event.touches.length !== 1) return;
+          if (!gesture || gesture.version !== motionVersion || settings.ink || event.touches.length !== 1) return;
           const dx = event.touches[0].screenX - gesture.x;
           const dy = event.touches[0].screenY - gesture.y;
           if (!gesture.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 12) {
@@ -172,15 +201,15 @@
           }
           if (gesture.axis !== 'horizontal' || !gesture.preview) return;
           // Preview motion on the renderer's axis without changing saved progress.
-          const limit = widthForTarget() * 0.4;
-          const offset = Math.max(-limit, Math.min(limit, dx));
+          const limit = Math.max(1, widthForTarget()) * (gesture.paged ? 0.28 : 0.4);
+          const offset = gesture.paged ? limit * Math.tanh(dx / limit) : Math.max(-limit, Math.min(limit, dx));
           gesture.offset = gesture.paged ? offset : stage.scrollTop - clampScroll(stage.scrollTop - offset);
           stage.style.translate = translation(gesture.offset, gesture.paged);
         }, { capture: true, passive: true });
         target.addEventListener('touchend', (event) => {
           const start = gesture;
           gesture = null;
-          if (!start) return;
+          if (!start || start.version !== motionVersion) return;
           if (event.changedTouches.length !== 1) {
             endSlide(start.offset, start.paged);
             return;
@@ -191,7 +220,7 @@
           const dx = Math.abs(x - start.x);
           const dy = Math.abs(y - start.y);
           if (!settings.ink && dx >= Math.max(48, width * 0.12) && dx > dy * 1.3 && canReadGesture(event)) {
-            const swipe = releasedSwipe = { event, width, offset: start.offset, paged: start.paged };
+            const swipe = releasedSwipe = { event, offset: start.offset, paged: start.paged };
             // The existing touchend listener runs after capture and can claim this preview.
             setTimeout(() => {
               if (releasedSwipe !== swipe || swipe.claimed) return;
@@ -214,7 +243,7 @@
           }
         }, { capture: true, passive: false });
         target.addEventListener('touchcancel', () => {
-          endSlide(gesture?.offset, gesture?.paged);
+          if (gesture?.version === motionVersion) endSlide(gesture.offset, gesture.paged);
           gesture = null;
         }, { capture: true, passive: true });
       };

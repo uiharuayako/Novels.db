@@ -30,6 +30,24 @@ def wait_loaded(page):
     playwright_api.expect(page.locator('.files-list')).not_to_have_attribute('aria-busy', 'true')
 
 
+def test_admin_can_select_current_directory_for_index_refresh(site, browser):
+    folder = site.books / '中文 & 目录'
+    folder.mkdir()
+    origin = 'http://recoll.test' + PREFIX
+    for username in ('alice', 'bob'):
+        page = browser.new_page()
+        route_site(page, client_for(site, username, prefix=PREFIX))
+        page.goto(origin + '/files?' + urlencode({'path': str(folder)}))
+        playwright_api.expect(page.locator('#files-heading')).to_have_text(folder.name)
+        action = page.get_by_role('link', name='刷新此目录的索引')
+        if username == 'alice':
+            action.click()
+            playwright_api.expect(page.locator('input[name=directory]')).to_have_value(str(folder))
+        else:
+            playwright_api.expect(action).to_have_count(0)
+        page.close()
+
+
 @pytest.fixture
 def live_origin(site):
     # Real HTTP keeps redirects and reader resources on the same test origin.
@@ -61,6 +79,7 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     title = '未索引 <img src=x onerror=alert(1)> & 阅读.txt'
     body = '这是从文件浏览直接打开的未索引正文。'
     (child / title).write_text(body, encoding='utf-8')
+    (child / '同目录下一册.txt').write_text('这是同目录下一册的正文。', encoding='utf-8')
     (child / 'unsupported.bin').touch()
     client = client_for(site, prefix=PREFIX)
     page = browser.new_page(viewport={'width': width, 'height': 900}, is_mobile=width < 700, has_touch=width < 700)
@@ -72,7 +91,13 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     wait_loaded(page)
     toggle = page.get_by_label('站点导航', exact=True)
     toggle.click()
-    assert page.locator('.account-nav a').all_text_contents() == ['发现文档', '文件浏览', '排行榜', '词库速查', '我的书架', '历史记录', '我的分享']
+    navigation = page.get_by_role('navigation', name='主要导航')
+    assert navigation.get_by_role('link').all_text_contents() == [
+        '发现文档', '文件浏览', '排行榜', '词库速查', '我的书架', '历史记录', '我的分享', '手机 App',
+    ]
+    playwright_api.expect(navigation.get_by_role('link', name='手机 App')).to_have_attribute(
+        'href', 'https://github.com/uiharuayako/Novels.db/releases',
+    )
     assert page.locator('.account-nav [aria-current=page]').inner_text() == '文件浏览'
     for box in page.locator('.account-nav a').evaluate_all('nodes => nodes.map(node => { const r=node.getBoundingClientRect(); return {left:r.left,right:r.right}; })'):
         assert 0 <= box['left'] < box['right'] <= width
@@ -91,6 +116,23 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     page.wait_for_url('**/library/reader?**')
     assert toggle.count() == 0
     page.frame_locator('#page-area iframe').get_by_text(body, exact=True).wait_for()
+    sidebar_toggle = page.get_by_role('button', name='打开或收起阅读导航')
+    if sidebar_toggle.get_attribute('aria-expanded') == 'false':
+        sidebar_toggle.click()
+    books = page.get_by_role('tabpanel', name='目录')
+    playwright_api.expect(books.locator('[aria-current="true"]')).to_contain_text(title)
+    next_book = books.get_by_role('button', name='同目录下一册', exact=False)
+    playwright_api.expect(next_book).to_be_visible()
+    page.screenshot(path=str(site.root / f'web-txt-directory-{width}.png'))
+    next_book.focus()
+    page.keyboard.press('Enter')
+    page.frame_locator('#page-area iframe').get_by_text('这是同目录下一册的正文。', exact=True).wait_for()
+    playwright_api.expect(books.locator('[aria-current="true"]')).to_contain_text('同目录下一册')
+    share = page.get_by_role('link', name='分享此书')
+    opened = page.locator('#page-area[data-opened-document]')
+    opened.wait_for()
+    document_id = opened.get_attribute('data-opened-document')
+    assert parse_qs(urlsplit(share.get_attribute('href')).query) == {'document_id': [document_id]}
     page.get_by_role('link', name='返回文件浏览', exact=True).click()
     page.wait_for_url('**/library/files?**')
     playwright_api.expect(page.locator('#files-heading')).to_have_text(child.name)

@@ -62,8 +62,10 @@
         <p class="account-muted">命中词 {{'、'.join(item['matched'])}}</p>
         %if item['readable']:
           <div class="account-actions">
-            <a class="account-button" href="{{item['open_url']}}&amp;mode=book">读此文件</a>
+            <a class="account-button" href="{{item['open_url']}}">读此文件</a>
+            %if item['format'] != 'txt':
             <a class="account-button account-secondary" href="{{item['open_url']}}&amp;mode=folder">读所在文件夹</a>
+            %end
           </div>
         %else:
           <p class="account-muted">此格式暂不支持在线阅读。</p>

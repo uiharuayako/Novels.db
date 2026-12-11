@@ -15,7 +15,7 @@ from webtest import TestApp, Upload
 
 from accounts import ValidationError
 from character_lookup import PRESETS, parse_wordlist, search_terms
-from test_webui_integration import REPOSITORY, _site, client_for, identity
+from test_webui_integration import REPOSITORY, _site, client_for, identity, web_reader_data
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ def test_explicit_terms_and_legacy_aliases():
 
 
 @pytest.mark.parametrize('lookup_site', [0, 1], indirect=True)
-def test_upload_literal_union_and_both_readers(lookup_site):
+def test_upload_literal_union_and_txt_directory_reader(lookup_site):
     alice = client_for(lookup_site, prefix='/library')
     bob = client_for(lookup_site, 'bob', prefix='/library')
     example = json.loads(alice.get('/character-lookup/example').text)
@@ -152,18 +152,17 @@ def test_upload_literal_union_and_both_readers(lookup_site):
     ayaka = alice.get(lookup_url(page.html.find('a', string='神里绫华')['href']))
     assert [item.get_text() for item in ayaka.html.select('li h3')].count('a.txt') == 2
     card = next(item for item in ayaka.html.select('li') if item.select_one('h3').get_text() == 'c.txt')
-    for link, mode in zip(card.select('a'), ('book', 'folder'), strict=True):
-        bob.get(lookup_url(link['href']), status=404)
-        reader_url = alice.get(lookup_url(link['href']), status=303).location
-        pairs = dict(parse_qsl(urlsplit(reader_url).query))
-        assert pairs['mode'] == mode
-        reader = alice.get(lookup_url(reader_url))
-        assert reader.html.select_one('a[aria-label="返回词库速查"]')['href'] == pairs['return_to']
-        data = alice.get('/api/reader/' + mode + '?' + urlencode(pairs)).json
-        selected = data['book'] if mode == 'book' else data['items'][data['currentIndex']]
-        assert selected['name'] == 'c.txt'
-        if mode == 'folder':
-            assert 'unmatched.txt' in {item['name'] for item in data['items']}
+    link, = card.select('a')
+    assert link.get_text() == '读此文件'
+    bob.get(lookup_url(link['href']), status=404)
+    reader_url = alice.get(lookup_url(link['href']), status=303).location
+    pairs = dict(parse_qsl(urlsplit(reader_url).query))
+    reader = alice.get(lookup_url(reader_url))
+    assert reader.html.select_one('a[aria-label="返回词库速查"]')['href'] == pairs['return_to']
+    _, data = web_reader_data(alice, reader)
+    directory = data['directory']
+    assert directory['items'][directory['currentIndex']]['name'] == 'c.txt'
+    assert 'unmatched.txt' in {item['name'] for item in directory['items']}
     config_file = lookup_site.config / 'recoll.conf'
     config_file.write_text(lookup_site.base_config + f'dbdir = {lookup_site.root / "unavailable-index"}\n')
     failed = upload_wordlist(alice, payload, target=identifier)

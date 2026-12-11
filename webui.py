@@ -1131,55 +1131,99 @@ def build_reader_item(doc, config, path):
         item["manifestUrl"] = account_web.app_url(f"/api/reader/epub/{urlquote(token)}/manifest")
     return appdata.reader_metadata(item, doc=doc, config=config)
 
+def iter_reader_folder_files(root_dir, config, recursive=True):
+    if recursive or is_allowed_reader_path(root_dir, config):
+        walk = os.walk(root_dir)
+    else:
+        # An explicitly configured file is readable even if its parent cannot be listed.
+        roots = {os.path.realpath(path) for path in config["dirs"]}
+        filenames = [os.path.basename(path) for path in roots if os.path.dirname(path) == root_dir]
+        walk = ((root_dir, [], filenames),)
+    seen = set()
+    for dirpath, dirnames, filenames in walk:
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".")) if recursive else []
+        for filename in sorted([f for f in filenames if not f.startswith(".")]):
+            reader_format = get_reader_format_from_name(filename)
+            if recursive and reader_format not in READER_SUPPORTED_FORMATS:
+                continue
+            path = os.path.realpath(os.path.join(dirpath, filename))
+            if path in seen or not os.path.isfile(path) or not is_allowed_reader_path(path, config):
+                continue
+            if not recursive:
+                filename = os.path.basename(path)
+                if os.path.dirname(path) != root_dir or filename.startswith(".") or not os.access(path, os.R_OK):
+                    continue
+            try:
+                filename.encode('utf-8')
+                path.encode('utf-8')
+            except UnicodeEncodeError:
+                # These entries cannot be registered or opened by the Web reader.
+                continue
+            seen.add(path)
+            yield filename, path, reader_format
+
+
+def build_reader_folder_item(filename, path, reader_format, root_dir, *, ref=None):
+    stat = os.stat(path)
+    token = appdata.reader_token(ref) if ref else make_reader_token(path, "", filename)
+    quoted_token = urlquote(token)
+    item = {
+        "name": filename,
+        "title": ref["title"] if ref else os.path.splitext(filename)[0],
+        "author": "",
+        "path": path,
+        "root": root_dir,
+        "format": reader_format,
+        "size": stat.st_size,
+        "mtime": int(stat.st_mtime),
+        "token": token,
+        "url": account_web.app_url(f"/api/reader/file/{quoted_token}"),
+        "supported": True,
+    }
+    if reader_format in ("txt", "chm", "epub"):
+        item["manifestUrl"] = account_web.app_url(f"/api/reader/{reader_format}/{quoted_token}/manifest")
+    return item
+
+
+def scan_txt_directory(book, config):
+    root_dir = os.path.dirname(book["path"])
+    items = [dict(book, root=root_dir)]
+    truncated = False
+    for filename, path, _ in iter_reader_folder_files(root_dir, config, recursive=False):
+        if path == book["path"]:
+            continue
+        try:
+            ref = appdata.reader_directory_document(path, config)
+            if ref is None:
+                continue
+            if len(items) >= READER_FOLDER_SCAN_LIMIT:
+                truncated = True
+                break
+            item = build_reader_folder_item(filename, path, ref["format"], root_dir, ref=ref)
+            items.append(appdata.reader_metadata(item, ref=ref))
+        except (NotFound, FileNotFoundError, PermissionError):
+            # A sibling may cease to be available while the directory is being read.
+            continue
+    items.sort(key=lambda item: item["name"].lower())
+    return {
+        "items": items, "truncated": truncated,
+        "currentIndex": next(index for index, item in enumerate(items) if item["documentId"] == book["documentId"]),
+    }
+
+
 def scan_reader_folder(current_doc, config, root_dir=None):
     current_path = get_reader_path_for_doc(current_doc, config) if current_doc is not None else None
     root_dir = os.path.realpath(root_dir or os.path.dirname(current_path))
     shelf = appdata.folder_shelf_metadata(root_dir, config)
     items = []
-    seen = set()
     truncated = False
     current_item = None
 
-    for dirpath, dirnames, filenames in os.walk(root_dir):
-        dirnames[:] = sorted([d for d in dirnames if not d.startswith(".")])
-        for filename in sorted([f for f in filenames if not f.startswith(".")]):
-            path = os.path.realpath(os.path.join(dirpath, filename))
-            if path in seen:
-                continue
-            if not os.path.isfile(path):
-                continue
-            reader_format = get_reader_format_from_name(filename)
-            if reader_format not in READER_SUPPORTED_FORMATS:
-                continue
-            if not is_allowed_reader_path(path, config):
-                continue
-            seen.add(path)
-            if len(items) >= READER_FOLDER_SCAN_LIMIT:
-                truncated = True
-                continue
-            item = {
-                "name": filename,
-                "title": os.path.splitext(filename)[0],
-                "author": "",
-                "path": path,
-                "root": root_dir,
-                "format": reader_format,
-                "size": os.path.getsize(path),
-                "mtime": int(os.path.getmtime(path)),
-                "token": make_reader_token(path, "", filename),
-                "url": "",
-                "supported": True,
-            }
-            item["url"] = account_web.app_url(f"/api/reader/file/{urlquote(item['token'])}")
-            if reader_format == "txt":
-                item["manifestUrl"] = account_web.app_url(f"/api/reader/txt/{urlquote(item['token'])}/manifest")
-            elif reader_format == "chm":
-                item["manifestUrl"] = account_web.app_url(f"/api/reader/chm/{urlquote(item['token'])}/manifest")
-            elif reader_format == "epub":
-                item["manifestUrl"] = account_web.app_url(f"/api/reader/epub/{urlquote(item['token'])}/manifest")
-            if path == current_path:
-                current_item = item
-            items.append(item)
+    for filename, path, reader_format in iter_reader_folder_files(root_dir, config):
+        if len(items) >= READER_FOLDER_SCAN_LIMIT:
+            truncated = True
+            break
+        items.append(build_reader_folder_item(filename, path, reader_format, root_dir))
 
     items.sort(key=lambda item: os.path.relpath(item["path"], root_dir).lower())
     current_index = 0
@@ -1193,26 +1237,7 @@ def scan_reader_folder(current_doc, config, root_dir=None):
         current_name = os.path.basename(current_path)
         current_format = get_reader_format_from_name(current_name)
         if current_format in READER_SUPPORTED_FORMATS:
-            current_item = {
-                "name": current_name,
-                "title": os.path.splitext(current_name)[0],
-                "author": "",
-                "path": current_path,
-                "root": root_dir,
-                "format": current_format,
-                "size": os.path.getsize(current_path),
-                "mtime": int(os.path.getmtime(current_path)),
-                "token": make_reader_token(current_path, "", current_name),
-                "url": "",
-                "supported": True,
-            }
-            current_item["url"] = account_web.app_url(f"/api/reader/file/{urlquote(current_item['token'])}")
-            if current_format == "txt":
-                current_item["manifestUrl"] = account_web.app_url(f"/api/reader/txt/{urlquote(current_item['token'])}/manifest")
-            elif current_format == "chm":
-                current_item["manifestUrl"] = account_web.app_url(f"/api/reader/chm/{urlquote(current_item['token'])}/manifest")
-            elif current_format == "epub":
-                current_item["manifestUrl"] = account_web.app_url(f"/api/reader/epub/{urlquote(current_item['token'])}/manifest")
+            current_item = build_reader_folder_item(current_name, current_path, current_format, root_dir)
             items.insert(0, current_item)
             current_index = 0
             if len(items) > READER_FOLDER_SCAN_LIMIT:
@@ -1517,10 +1542,14 @@ def recoll_initsearch(q, config=None):
 #}}}
 #{{{ HlMeths
 class HlMeths:
+    def __init__(self, highlight=True):
+        self.highlight = highlight
+
     def startMatch(self, idx):
-        return '<span class="search-result-highlight">'
+        return '<span class="search-result-highlight">' if self.highlight else ''
+
     def endMatch(self):
-        return '</span>'
+        return '</span>' if self.highlight else ''
 
 
 def reader_match_terms(snippet, expression):
@@ -1658,10 +1687,9 @@ def run_recoll_search(q, config, path):
         else:
             query.scroll(offset, mode='absolute')
 
-    if 'highlight' in q and q['highlight']:
-        highlighter = HlMeths()
-    else:
-        highlighter = None
+    highlight = bool(q.get('highlight'))
+    # Some Recoll versions insert their own match tags when methods is omitted.
+    highlighter = HlMeths(highlight)
 
     udibreak = False
     while len(results) < min(config['perpage'], max(0, nres - offset)):
@@ -1703,14 +1731,11 @@ def run_recoll_search(q, config, path):
         d['rcludi'] = doc['rcludi']
         if 'snippets' in q and q['snippets']:
             snippet_key = (qs, config['stem'], config['stemlang'], config['maxchars'],
-                           config['context'], bool(highlighter), d['url'], d['ipath'],
+                           config['context'], highlight, d['url'], d['ipath'],
                            d['mtime'])
             snippet = get_cached_snippet(snippet_key)
             if snippet is None:
-                if highlighter:
-                    snippet = query.makedocabstract(doc, methods=highlighter)
-                else:
-                    snippet = html_escape(query.makedocabstract(doc) or '')
+                snippet = query.makedocabstract(doc, methods=highlighter)
                 if not snippet:
                     try:
                         snippet = html_escape(doc['abstract'] or '')
@@ -1996,7 +2021,8 @@ def character_lookup_page():
     for item in data['files']:
         item['name'] = os.path.basename(item['relative'])
         item['directory'] = os.path.join(os.path.basename(item['root']), os.path.dirname(item['relative'])).rstrip('/')
-        item['readable'] = get_reader_format_from_name(item['name']) in READER_SUPPORTED_FORMATS
+        item['format'] = get_reader_format_from_name(item['name'])
+        item['readable'] = item['format'] in READER_SUPPORTED_FORMATS
         item['open_url'] = account_web.app_url('/character-lookup/open') + '?' + urlencode(dict(
             id=library['id'], file=item['id'], version=library['updated'], q=search, page=page,
             character=data['selected']['id']))
@@ -2226,7 +2252,7 @@ def reader():
             encoding="utf-8",
             errors="strict",
         )
-        if key not in ("mode", "resnum", "document_id", "folder_id", "return_to", "reader_search", "reader_term", "reader_page")
+        if key not in ("mode", "resume", "resnum", "document_id", "folder_id", "return_to", "reader_search", "reader_term", "reader_page")
     ]
     results_query_string = urlencode(search_query, doseq=True, encoding='utf-8')
     results_url = account_web.app_url('/results') + '?' + results_query_string
@@ -2277,11 +2303,11 @@ def reader_book():
         bottle.abort(400, "Unsupported format for reader")
     path = get_reader_path_for_doc(doc, config)
     item = build_reader_item(doc, config, path)
+    data = {"mode": "book", "book": item}
+    if bottle.request.query.get('include_directory') == '1' and item["format"] == "txt":
+        data["directory"] = scan_txt_directory(item, config)
     bottle.response.content_type = 'application/json; charset=utf-8'
-    return json.dumps({
-        "mode": "book",
-        "book": item,
-    })
+    return json.dumps(data)
 #}}}
 #{{{ reader folder api
 @bottle.route('/api/reader/folder')

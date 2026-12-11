@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import csv
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -17,7 +18,7 @@ import sys
 import threading
 from types import SimpleNamespace
 import time
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 import uuid
 
 import bottle
@@ -164,6 +165,17 @@ def book_for(client, query='alphatoken'):
     return client.get('/api/reader/book', {'query': query, 'resnum': 0}).json['book']
 
 
+def web_reader_data(client, reader):
+    script = next(script.text for script in reader.html.select('script') if 'window.RECOLL_READER =' in script.text)
+    config = json.loads(script.split('=', 1)[1].strip().rstrip(';'))
+    prefix = client.extra_environ.get('SCRIPT_NAME', '')
+    params = parse_qsl(config['queryString'], keep_blank_values=True)
+    if config['mode'] == 'book':
+        params.append(('include_directory', '1'))
+    path = config['apiBase'][len(prefix):] + '/' + config['mode']
+    return config, client.get(path, params).json
+
+
 def search_for(client, query='sharedgalaxy'):
     response = post_form(client, '/search', {'query': query, 'sort': 'filename', 'ascending': '1'}, status=303)
     return local_url(response.location)
@@ -184,7 +196,8 @@ def progress_body(client, book, revision=0, sequence=1, writer='reader-one', val
             'content_version': book['contentVersion'], 'progress': value}
 
 
-def test_admin_incremental_index_refresh_updates_moved_paths(tmp_path, monkeypatch):
+@pytest.mark.parametrize('scoped,clean_missing', [(False, False), (True, False), (True, True)])
+def test_admin_incremental_index_refresh_updates_moved_paths(tmp_path, monkeypatch, scoped, clean_missing):
     recoll = pytest.importorskip('recoll.recoll', reason='system Recoll Python bindings are required')
     if not shutil.which('recollindex'):
         pytest.skip('recollindex is required for the real-index integration tests')
@@ -192,9 +205,15 @@ def test_admin_incremental_index_refresh_updates_moved_paths(tmp_path, monkeypat
     books, config, index = (tmp_path / name for name in ('books', 'conf', 'index'))
     books.mkdir()
     config.mkdir()
-    (books / 'moved.txt').write_text('movetokensample', encoding='utf-8')
+    small = books / 'Small'
+    small.mkdir()
+    source = small if scoped else books
+    (source / 'moved.txt').write_text('movetokensample', encoding='utf-8')
     (books / 'stable.txt').write_text('stabletokensample', encoding='utf-8')
-    (books / 'deleted.txt').write_text('deletedtokensample', encoding='utf-8')
+    (source / 'deleted.txt').write_text('deletedtokensample', encoding='utf-8')
+    former = books / 'former'
+    former.mkdir()
+    (former / 'other.txt').write_text('formerpathsample', encoding='utf-8')
     (config / 'recoll.conf').write_text(f'topdirs = {books}\ndbdir = {index}\n', encoding='utf-8')
     subprocess.run(['recollindex', '-c', str(config)], check=True, capture_output=True, timeout=45)
 
@@ -214,26 +233,38 @@ def test_admin_incremental_index_refresh_updates_moved_paths(tmp_path, monkeypat
         admin = client_for(site, prefix='/library')
         assert '/library/admin/index' in admin.get('/').text
         admin.post(path, status=403)
-        assert indexed_paths('movetokensample') == [(books / 'moved.txt').as_uri()]
+        post_form(admin, path, {'directory': str(tmp_path)}, status=400)
+        assert indexed_paths('movetokensample') == [(source / 'moved.txt').as_uri()]
 
-        small = books / 'Small'
-        small.mkdir()
-        (books / 'moved.txt').rename(small / 'moved.txt')
-        (books / 'deleted.txt').unlink()
-        (small / 'new.txt').write_text('newtokensample', encoding='utf-8')
+        target = small / 'organized'
+        target.mkdir()
+        (source / 'moved.txt').rename(target / 'moved.txt')
+        (source / 'deleted.txt').unlink()
+        (target / 'new.txt').write_text('newtokensample', encoding='utf-8')
+        (former / 'other.txt').rename(target / 'other.txt')
+        former.rmdir()
+        (books / 'outside.txt').write_text('outsidetokensample', encoding='utf-8')
 
-        page = admin.get(path)
+        page = admin.get(path, {'directory': 'Small'} if scoped else {})
         assert '增量刷新索引' in page.text
-        response = next(form for form in page.forms.values() if form.action == '/library' + path).submit(status=303)
+        form = next(form for form in page.forms.values() if form.action == '/library' + path)
+        assert form['directory'].value == ('Small' if scoped else '')
+        form['clean_missing_directories'].checked = clean_missing
+        response = form.submit(status=303)
         assert urlsplit(response.location).path == '/library' + path
         deadline = time.monotonic() + 10
         while '正在增量刷新' in (page := admin.get(path)).text and time.monotonic() < deadline:
             time.sleep(0.05)
         assert '增量刷新已完成' in page.text
-        assert indexed_paths('movetokensample') == [(small / 'moved.txt').as_uri()]
-        assert indexed_paths('newtokensample') == [(small / 'new.txt').as_uri()]
+        assert indexed_paths('movetokensample') == [(target / 'moved.txt').as_uri()]
+        assert indexed_paths('newtokensample') == [(target / 'new.txt').as_uri()]
         assert indexed_paths('stabletokensample') == [(books / 'stable.txt').as_uri()]
         assert not indexed_paths('deletedtokensample')
+        assert indexed_paths('outsidetokensample') == ([] if scoped else [(books / 'outside.txt').as_uri()])
+        expected = [(target / 'other.txt').as_uri()]
+        if scoped and not clean_missing:
+            expected.append((former / 'other.txt').as_uri())
+        assert sorted(indexed_paths('formerpathsample')) == sorted(expected)
         assert len(admin.get('/api/search', {'query': 'movetokensample'}).json['items']) == 1
 
 
@@ -251,6 +282,10 @@ def test_native_search_auth_paging_and_stable_document_identity(site):
     }).json
     assert second['page'] == 2 and len(second['items']) == 1
     assert first['items'][0]['document_id'] != second['items'][0]['document_id']
+    for result in (first, second):
+        snippet = result['items'][0]['snippet']
+        assert 'sharedgalaxy' in snippet
+        assert '<span' not in snippet
     assert len(history_rows(site)) == 1
 
     searched = client.get('/api/search', {'query': 'alphatoken'}).json['items'][0]
@@ -454,6 +489,10 @@ def test_plaintext_abstract_fallback_never_executes_document_markup(site, query,
     assert found(result) == 1
     snippet = result.html.select_one('.search-result-snippet')
     assert 'markupattack' in snippet.get_text()
+    assert 'rclmatch' not in snippet.get_text()
+    assert '<img src=x onerror=alert(1)>' in snippet.get_text()
+    if query == 'markupattack':
+        assert bool(snippet.select_one('.search-result-highlight')) == bool(highlight)
     assert snippet.find('img') is None
     assert snippet.find('script') is None
 
@@ -507,12 +546,30 @@ def test_extensionless_plaintext_keeps_indexed_format_when_reopened_by_document_
     reopened = client.get('/api/reader/book', {'document_id': original['documentId']}).json['book']
     assert reopened['documentId'] == original['documentId']
     assert reopened['format'] == 'txt'
+    _, web_data = web_reader_data(client, client.get('/reader', {'document_id': reopened['documentId']}))
+    directory = web_data['directory']
+    assert {item['name'] for item in directory['items']} >= {'README', 'alpha.txt'}
+    reopened = directory['items'][directory['currentIndex']]
+    assert reopened['documentId'] == original['documentId']
     manifest = client.get(reopened['manifestUrl']).json
     assert manifest['format'] == 'txt'
     assert manifest['chunkCount'] >= 1
     chunk = client.get(manifest['contentUrl'] + '/0').json
     assert 'extensionlessreadme' in chunk['text']
     assert b'extensionlessreadme' in client.get(reopened['url']).body
+
+    other = book_for(client, 'betatoken')
+    unknown = site.books / 'unregistered-extensionless'
+    unknown.write_text('Unregistered document without an extension')
+    try:
+        _, web_data = web_reader_data(client, client.get('/reader', {'document_id': other['documentId']}))
+        siblings = {item['name']: item for item in web_data['directory']['items']}
+        assert unknown.name not in siblings
+        assert siblings['README']['documentId'] == original['documentId']
+        manifest = client.get(siblings['README']['manifestUrl']).json
+        assert 'extensionlessreadme' in client.get(manifest['contentUrl'] + '/0').json['text']
+    finally:
+        unknown.unlink()
 
 
 def test_txt_contents_are_indexed_without_downloading_all_chunks(site):
@@ -893,7 +950,7 @@ def test_result_reader_entries_return_to_the_original_search_page(site, prefix, 
     if entry == 'title':
         link = results.html.select_one('.search-result-title a')
     else:
-        label = '单独阅读此文件' if entry == 'book' else '阅读当前文件夹'
+        label = '继续阅读' if entry == 'book' else '阅读当前文件夹'
         link = next(link for link in results.html.select('.search-result-links a')
                     if link.text.strip() == label)
     destination = local_url(link['href'])
@@ -906,6 +963,9 @@ def test_result_reader_entries_return_to_the_original_search_page(site, prefix, 
     reader = client.get(destination[len(prefix):] if prefix else destination)
     back = reader.html.select_one('.reader-toolbar a[aria-label="返回搜索结果"]')
     assert back['href'] == target
+    _, data = web_reader_data(client, reader)
+    directory = data if entry == 'folder' else data['directory']
+    assert directory['items'][directory['currentIndex']]['documentId'] == parameters['document_id'][0]
     returned = client.get(target[len(prefix):] if prefix else target)
     assert found(returned) == 3
     assert returned.html.select_one('input[name=query]')['value'] == expression
@@ -918,17 +978,151 @@ def test_reader_search_hits_are_separate_from_continue_reading(site, prefix):
     results = client.get('/results', params={'query': 'sharedgalaxy'})
     links = results.html.select('.search-result-links a')
     hit = next(link for link in links if link.text.strip() == '查看命中')
-    resume = next(link for link in links if link.text.strip() == '单独阅读此文件')
+    resume = next(link for link in links if link.text.strip() == '继续阅读')
+    assert all(link.text.strip() != '单独阅读此文件' for link in links)
     hit_query = parse_qs(urlsplit(hit['href']).query)
     assert hit_query['reader_search'] == ['sharedgalaxy']
     assert 'reader_search' not in parse_qs(urlsplit(resume['href']).query)
     destination = local_url(hit['href'])
     reader = client.get(destination[len(prefix):] if prefix else destination)
-    script = next(script.text for script in reader.html.select('script') if 'window.RECOLL_READER =' in script.text)
-    config = json.loads(script.split('=', 1)[1].strip().rstrip(';'))
+    config, data = web_reader_data(client, reader)
+    directory = data['directory']
+    assert directory['items'][directory['currentIndex']]['documentId'] == hit_query['document_id'][0]
     assert config['initialSearch']['query'] == 'sharedgalaxy'
     assert config['initialSearch']['terms'] == ['sharedgalaxy']
     assert 'reader_search' not in config['resultsQueryString']
+
+
+def test_web_txt_directory_keeps_selected_book_and_its_own_progress(site, monkeypatch):
+    client = client_for(site)
+    root = site.books / 'web-txt-siblings'
+    child = root / 'nested'
+    child.mkdir(parents=True)
+    (child / 'child.txt').write_text('Nested book')
+    for name in ('A.txt', 'B.txt', '.hidden.txt', 'unsupported.bin'):
+        (root / name).write_text(name + ' body')
+    (root / 'nested-link.txt').symlink_to(child / 'child.txt')
+    (root / 'hidden-link.txt').symlink_to(root / '.hidden.txt')
+    (root / 'missing-link.txt').symlink_to(root / 'missing.txt')
+    (root / 'outside-link.txt').symlink_to(site.books / 'alpha.txt')
+
+    def open_file(name):
+        url = client.get('/files/open', {'path': str(root / name)}, status=303).location
+        return client.get(local_url(url))
+
+    _, first_data = web_reader_data(client, open_file('A.txt'))
+    first = first_data['book']
+    folder = client.get('/api/reader/folder', {'document_id': first['documentId']}).json
+    folder_first = folder['items'][folder['currentIndex']]
+    assert folder_first['documentId'] == first['documentId']
+    assert str(child / 'child.txt') in {item['path'] for item in folder['items']}
+    post_json(client, '/api/reader/open', {'handle': folder_first['openHandle']})
+
+    page = open_file('B.txt')
+    _, data = web_reader_data(client, page)
+    directory = data['directory']
+    assert [item['name'] for item in directory['items']] == ['A.txt', 'B.txt']
+    selected = directory['items'][directory['currentIndex']]
+    assert selected['documentId'] == data['book']['documentId']
+    assert selected['openHandle'] == data['book']['openHandle']
+    assert client.get(selected['url']).text == 'B.txt body'
+    native = client.get('/api/reader/book', {'document_id': selected['documentId']}).json
+    assert set(native) == {'mode', 'book'}
+    assert native['book']['documentId'] == selected['documentId']
+
+    post_json(client, '/api/reader/open', {'handle': selected['openHandle']})
+    position = progress_body(client, selected)
+    post_json(client, '/api/reader/progress/' + selected['documentId'], position)
+    reopened = client.get('/reader', {'document_id': selected['documentId'], 'mode': 'book'})
+    _, data = web_reader_data(client, reopened)
+    selected = data['directory']['items'][data['directory']['currentIndex']]
+    receipt = post_json(client, '/api/reader/open', {'handle': selected['openHandle']}).json
+    assert receipt['progress']['position'] == position['position']
+    post_json(client, '/api/bookshelf/add', {'handle': selected['openHandle']})
+    assert {entry['document_id'] for entry in site.store.list_bookshelf(site.alice['id'])['items']} == {
+        selected['documentId']}
+    resumed = client.get('/api/reader/folder', {'folder_id': folder['shelf']['documentId']}).json
+    assert resumed['items'][resumed['currentIndex']]['documentId'] == first['documentId']
+
+    monkeypatch.setattr(site.module, 'READER_FOLDER_SCAN_LIMIT', 1)
+    _, data = web_reader_data(client, page)
+    assert data['directory']['truncated'] is True
+    assert [item['documentId'] for item in data['directory']['items']] == [selected['documentId']]
+
+
+def test_web_txt_directory_preserves_indexed_sibling_metadata_and_refreshes_version(site):
+    client = client_for(site)
+    sibling = book_for(client, 'gammapulse')
+    selected = book_for(client, 'betatoken')
+    post_json(client, '/api/bookshelf/add', {'handle': sibling['openHandle']})
+    sibling_id = sibling['documentId']
+    original = site.store.get_document(sibling_id)
+    assert original['title'] == 'Sandbox book' and original['rcludi']
+    stat = os.stat(sibling['path'])
+    os.utime(sibling['path'], ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    try:
+        page = client.get('/reader', {'document_id': selected['documentId']})
+        _, data = web_reader_data(client, page)
+        listed = next(item for item in data['directory']['items'] if item['documentId'] == sibling_id)
+        assert listed['title'] == original['title'] and listed['onShelf']
+        stored = site.store.get_document(sibling_id)
+        for key in ('id', 'title', 'format', 'source_path', 'source_url', 'locator_key', 'ipath', 'rcludi'):
+            assert stored[key] == original[key]
+        assert listed['contentVersion'] == stored['content_version'] != original['content_version']
+        assert site.store.list_bookshelf(site.alice['id'])['items'][0]['title'] == 'Sandbox book'
+        assert site.store.list_readings(site.alice['id'])['items'] == []
+        assert site.store.get_progress(site.alice['id'], sibling_id) is None
+        assert 'gammapulse' in client.get(listed['url']).text
+        post_json(client, '/api/reader/open', {'handle': listed['openHandle']})
+        body = progress_body(client, listed)
+        saved = post_json(client, '/api/reader/progress/' + sibling_id, body).json
+        assert saved['position'] == body['position']
+    finally:
+        os.utime(sibling['path'], ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+@pytest.mark.parametrize('locator', ['resnum', 'rcludi'])
+def test_web_txt_directory_resolves_legacy_search_links(site, locator):
+    client = client_for(site)
+    expected = book_for(client, 'betatoken')['documentId']
+    params = {'query': 'betatoken', 'mode': 'book', 'resnum': 0}
+    if locator == 'rcludi':
+        from recoll import recoll
+        db = recoll.connect(confdir=str(site.config))
+        if not hasattr(db, 'getDoc'):
+            pytest.skip('This Recoll version does not support rcludi lookup')
+        query = db.query()
+        query.execute('betatoken')
+        params['rcludi'] = query.fetchone().rcludi
+        params.pop('resnum')
+    _, data = web_reader_data(client, client.get('/reader', params))
+    directory = data['directory']
+    assert directory['items'][directory['currentIndex']]['documentId'] == expected
+    assert any(item['name'] == 'alpha.txt' for item in directory['items'])
+
+
+@pytest.mark.parametrize('second_root', [False, True], ids=['single', 'adjacent'])
+def test_web_txt_directory_for_file_topdirs_stays_inside_scope(site, second_root):
+    config_file = site.config / 'recoll.conf'
+    source = site.books / 'alpha.txt'
+    neighbor = site.books / 'beta.txt'
+    roots = f'{source} {neighbor}' if second_root else str(source)
+    config_file.write_text(site.base_config.replace(f'topdirs = {site.books}', f'topdirs = {roots}'),
+                           encoding='utf-8')
+    client = client_for(site)
+    _, data = web_reader_data(client, client.get('/reader', {'query': 'alphatoken', 'resnum': 0}))
+    directory = data['directory']
+    names = ['alpha.txt', 'beta.txt'] if second_root else ['alpha.txt']
+    assert [item['name'] for item in directory['items']] == names
+    assert directory['currentIndex'] == 0 and directory['truncated'] is False
+    selected = directory['items'][0]
+    assert client.get(selected['url']).body == source.read_bytes()
+    if second_root:
+        listed = directory['items'][1]
+        assert client.get(listed['url']).body == neighbor.read_bytes()
+        assert listed['documentId'] == book_for(client, 'betatoken')['documentId']
+    client.get('/api/files', {'path': str(site.books)}, status=403)
+    client.get('/shares/new', {'document_id': selected['documentId'], 'mode': 'folder'}, status=404)
 
 
 def test_reader_hit_terms_prefer_actual_highlights_and_skip_metadata_and_negation(site):
@@ -1050,8 +1244,8 @@ def test_native_txt_search_pages_share_whole_book_progress_and_resolve_old_ids(c
     folder_params = parse_qs(urlsplit(folder_link['href']).query)
     assert folder_params['document_id'] == [refs[0]['id']]
     assert folder_params['mode'] == ['folder']
-    solo = next(link for link in results.html.select('.search-result-links a') if link.get_text() == '单独阅读此文件')
-    assert parse_qs(urlsplit(solo['href']).query)['document_id'] == [refs[0]['id']]
+    resume = next(link for link in results.html.select('.search-result-links a') if link.get_text() == '继续阅读')
+    assert parse_qs(urlsplit(resume['href']).query)['document_id'] == [refs[0]['id']]
     folder = client.get('/api/reader/folder', {'document_id': refs[0]['id']}).json
     current = folder['items'][folder['currentIndex']]
     assert current['documentId'] == refs[0]['id']
@@ -1124,3 +1318,5 @@ def test_real_container_members_use_correct_read_only_extracted_preview(continui
         assert not text.startswith('PK')
         assert site.store.get_progress(site.alice['id'], book['documentId']) is None
     assert '<literal>' in client.get(first['url']).text
+    _, data = web_reader_data(client, client.get('/reader', {'query': 'pagedcontinuitytoken', 'resnum': 0}))
+    assert [item['documentId'] for item in data['directory']['items']] == [data['book']['documentId']]

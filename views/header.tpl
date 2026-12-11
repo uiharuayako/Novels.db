@@ -38,6 +38,7 @@
         <a href="{{app_url('/bookshelf')}}" aria-current="{{'page' if current_path == '/bookshelf' else 'false'}}">我的书架</a>
         <a href="{{app_url('/history')}}" aria-current="{{'page' if current_path == '/history' else 'false'}}">历史记录</a>
         <a href="{{app_url('/shares')}}" aria-current="{{'page' if current_path.startswith('/shares') else 'false'}}">我的分享</a>
+        <a href="https://github.com/uiharuayako/Novels.db/releases">手机 App</a>
       </nav>
       <details class="app-user-menu">
         <summary aria-label="账号菜单：{{display_name}}"><span class="app-avatar" aria-hidden="true">{{display_name[:1].upper()}}</span><span class="app-user-name">{{display_name}}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary>

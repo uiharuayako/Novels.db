@@ -529,18 +529,23 @@ def install(app, store, callbacks=None):
         def index_page():
             admin_user()
             refresh = callbacks['index_refresh']()
-            return render('account_index', status=refresh.status(), unavailable=refresh.unavailable())
+            return render('account_index', status=refresh.status(), unavailable=refresh.unavailable(),
+                          directory=bottle.request.query.getunicode('directory', ''),
+                          clean_missing_directories=False)
 
         @app.post('/admin/index')
         @guarded
         def index_submit():
             admin_user()
             refresh = callbacks['index_refresh']()
+            directory = bottle.request.forms.getunicode('directory', '')
+            clean_missing_directories = bottle.request.forms.get('clean_missing_directories') == '1'
             try:
-                refresh.start()
+                refresh.start(directory, clean_missing_directories)
             except RefreshUnavailable as error:
                 bottle.response.status = 503
-                return render('account_index', status=refresh.status(), unavailable=str(error))
+                return render('account_index', status=refresh.status(), unavailable=str(error),
+                              directory=directory, clean_missing_directories=clean_missing_directories)
             bottle.redirect(app_url('/admin/index'), 303)
 
     @app.get('/admin/users/<target_id>/activity')

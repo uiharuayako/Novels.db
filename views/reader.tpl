@@ -131,5 +131,5 @@
 <script>
 window.RECOLL_READER = {{!reader_config_json}};
 </script>
-<script type="module" src="{{app_url('/static/reader/app.js')}}?v=reader-1.0.1"></script>
+<script type="module" src="{{app_url('/static/reader/app.js')}}?v=txt-directory-1-page-motion-1"></script>
 %include("footer")
