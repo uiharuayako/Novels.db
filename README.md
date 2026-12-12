@@ -15,17 +15,19 @@
 
 项目面向超大规模小说库的检索与阅读，实际容量和查询表现取决于文库、Recoll 索引与部署资源。应用可直接使用现有索引，也可由管理员在网页上建立和维护索引。
 
-![Novels.db 发现页：全文搜索、继续阅读和小说推荐](docs/images/discovery.png)
+![Novels.db 发现页的全文搜索和每日推荐书单](docs/images/discovery.png)
 
 ## Android 客户端
 
 在 Android 8.0 或更高版本的手机、平板和墨水屏设备上安装 [正式签名 APK](https://github.com/uiharuayako/Novels.db/releases/latest)。打开「连接实例」，填入现有 Novels.db 的完整地址，例如 `https://example.org/library/`，再用原账号登录。
 
 - **发现与文件**　原生「发现」搜索需要服务端 0.2.0 或更新版本。「网页发现」提供实例的推荐与筛选，也可连接旧版服务端。
-- **下载入架**　在「发现」或「文件」点开支持的小说，App 先保存原件到本机书架再打开。TXT 和 Markdown 原文支持本机分页续读，单文件上限 32 MiB。「历史」与「更多 → 阅读分析」记录此设备的阅读活动。
+- **下载入架**　在「Today」「发现」或「更多 → 文件」点开支持的小说，App 先保存原件到本机书架再打开。TXT 和 Markdown 原文支持本机分页续读，单文件上限 32 MiB。
+- **历史与统计**　在「更多 → 历史」重开本机书籍或重新执行账号里的搜索。「阅读分析」展示本机累计时长、阅读次数、书架本数和下载情况。
 - **沉浸阅读**　顶部保留系统时间与电量，底栏只显示进度。点左侧或向右滑后退，点右侧或向左滑前进。支持 Page Up / Page Down、左右方向键，也可在「更多 → 设置」开启音量键翻页和墨水屏高对比灰阶。
 
 <p align="center">
+  <img src="docs/images/android-today.png" width="248" alt="Novels.db Android Today 每日推荐">
   <img src="docs/images/android-search.png" width="248" alt="Novels.db Android 在线全文搜索">
   <img src="docs/images/android-eink.png" width="248" alt="Novels.db Android 离线书库的墨水屏分页">
 </p>
@@ -38,7 +40,7 @@
 | --- | --- |
 | 全文检索 | 使用 Recoll 查询语法、短语、目录与日期筛选；查看命中摘要，导出 CSV / JSON。 |
 | 词库速查 | 按角色的命中文件数浏览原神、明日方舟文档，或上传自己的 JSON 词库。 |
-| 文库发现 | 回到最近阅读的位置，从搜索推荐和每日推荐中发现下一本书。 |
+| 每日推荐 | Web 首页和 Android 的 Today 将随机推荐、个人搜索推荐和文件七日榜合并为一张书单，可按来源筛选。 |
 | 个人书架 | 收藏单本或整个文件夹，在网格、列表之间切换，继续上次的阅读。 |
 | 连续阅读 | 在浏览器中阅读 TXT、EPUB、PDF 等格式，使用目录、书内搜索、排版设置与专注模式。 |
 | 账号与同步 | 按账号保存书架、历史、阅读位置和偏好；多设备位置冲突可手动选择。 |

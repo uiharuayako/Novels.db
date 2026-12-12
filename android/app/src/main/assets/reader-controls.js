@@ -60,6 +60,7 @@
           right = parts[parts.length - 1] || name;
         }
         const data = JSON.stringify({ left: clean(left), right: clean(right),
+          document: clean(stage?.dataset.openedDocument),
           progress: clean(range?.disabled ? '' : progress?.textContent) });
         if (data !== previous) {
           previous = data;
@@ -72,6 +73,7 @@
           attributeFilter: ['aria-current'] });
       }
       if (range) observer.observe(range, { attributeFilter: ['disabled'] });
+      if (stage) observer.observe(stage, { attributeFilter: ['data-opened-document'] });
       send();
     });
 

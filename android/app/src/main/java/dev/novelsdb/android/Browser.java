@@ -8,7 +8,6 @@ import android.graphics.Paint;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Message;
-import android.os.SystemClock;
 import android.webkit.CookieManager;
 import android.webkit.JsResult;
 import android.webkit.SslErrorHandler;
@@ -27,11 +26,10 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import java.net.URI;
-import java.util.function.BooleanSupplier;
 
 final class Browser extends WebView {
-    record ReaderInfo(String left, String right, String progress) {
-        static final ReaderInfo EMPTY = new ReaderInfo("", "", "");
+    record ReaderInfo(String left, String right, String progress, String document) {
+        static final ReaderInfo EMPTY = new ReaderInfo("", "", "", "");
     }
 
     interface Host {
@@ -120,10 +118,11 @@ final class Browser extends WebView {
                 if (port != readerInfoPort || data == null || data.length() > 8192) return;
                 try {
                     JSONObject info = new JSONObject(data);
+                    String document = info.getString("document");
                     host.readerInfoChanged(new ReaderInfo(info.getString("left"), info.getString("right"),
-                        info.getString("progress")));
+                        info.getString("progress"), Catalog.isDocument(document) ? document : ""));
                 } catch (JSONException ignored) {
-                    // Ignore messages outside the three display fields.
+                    // Ignore malformed reader status messages.
                 }
             }
         });
@@ -141,33 +140,6 @@ final class Browser extends WebView {
         navigationVersion++;
         closeReaderInfo();
         super.destroy();
-    }
-
-    // Read one readiness marker on the app's pending reader page.
-    // No Java interface is exposed to the WebView or its document frames.
-    void awaitRenderedDocument(URI page, String document, BooleanSupplier pending, Runnable ready) {
-        if (!instance.route(page).equals("/reader")) return;
-        probeDocument(page.toString(), JSONObject.quote(document), pending, ready,
-            navigationVersion, SystemClock.uptimeMillis() + 60_000);
-    }
-
-    private void probeDocument(String page, String document, BooleanSupplier pending, Runnable ready,
-                               int navigation, long deadline) {
-        if (navigation != navigationVersion || !pending.getAsBoolean() || !page.equals(getUrl())) return;
-        evaluateJavascript("""
-            (() => {
-              const stage = document.getElementById('page-area');
-              if (stage?.querySelector(':scope > .reader-error')) return null;
-              return stage?.dataset.openedDocument ?? '';
-            })()
-            """, result -> {
-            if (navigation != navigationVersion || !pending.getAsBoolean() || !page.equals(getUrl())) return;
-            if (document.equals(result)) {
-                ready.run();
-            } else if ("\"\"".equals(result) && SystemClock.uptimeMillis() < deadline) {
-                postDelayed(() -> probeDocument(page, document, pending, ready, navigation, deadline), 250);
-            }
-        });
     }
 
     private static URI parse(String value) {

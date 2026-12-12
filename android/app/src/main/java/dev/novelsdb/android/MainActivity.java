@@ -118,6 +118,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private String todayError = "";
     private Map<String, String> searchParams = Collections.emptyMap();
     private Catalog.SearchPage searchPage;
+    private boolean searchFromHistory;
     private int searchVersion;
     private boolean searchLoading;
     private String searchError = "";
@@ -286,45 +287,9 @@ public final class MainActivity extends Activity implements Browser.Host {
             if (data instanceof String destination) openWebTool(destination);
             reply.resolve(null);
         });
-        for (String command : new String[]{"novels.searchOptions", "novels.searchHistory"}) {
-            shell.handle(command, (data, reply) -> {
-                boolean history = command.equals("novels.searchHistory");
-                int request = screenVersion;
-                if (instance == null || switchingInstance) {
-                    reply.reject("请先连接实例。");
-                    return;
-                }
-                Catalog client = catalog();
-                IO.execute(() -> {
-                    try {
-                        Map<String, Object> result = history
-                            ? client.searchHistory(data instanceof String cursor ? cursor : "") : client.searchOptions();
-                        onUi(() -> {
-                            if (screenVersion != request) {
-                                reply.reject("页面已切换。");
-                                return;
-                            }
-                            loginRequired = false;
-                            reply.resolve(result);
-                            publish();
-                        });
-                    } catch (IOException | JSONException error) {
-                        onUi(() -> {
-                            if (screenVersion != request) {
-                                reply.reject("页面已切换。");
-                                return;
-                            }
-                            loginRequired = isLoginError(error);
-                            String message = status(error) == 404 ? (history
-                                ? "此实例暂不支持应用内搜索历史，可打开网页查看。" : "此实例需更新服务端才能使用高级筛选。")
-                                : history && !loginRequired ? "无法读取搜索历史，请稍后重试。" : catalogError(error, true);
-                            reply.reject(message);
-                            publish();
-                        });
-                    }
-                });
-            });
-        }
+        shell.handle("novels.searchOptions", (data, reply) -> loadSearchData(null, reply));
+        shell.handle("novels.searchHistory", (data, reply) ->
+            loadSearchData(data instanceof String cursor ? cursor : "", reply));
         shell.handle("novels.search", (data, reply) -> {
             if (data instanceof Map<?, ?> fields && fields.get("query") instanceof String query) {
                 Map<String, String> params = new HashMap<>();
@@ -418,7 +383,10 @@ public final class MainActivity extends Activity implements Browser.Host {
     private void navigate(String target) {
         switch (target) {
             case "today" -> showNative(Screen.TODAY);
-            case "discover" -> showNative(Screen.DISCOVER);
+            case "discover" -> {
+                searchFromHistory = false;
+                showNative(Screen.DISCOVER);
+            }
             case "files" -> showNative(Screen.FILES);
             case "leaderboard" -> showLeaderboard();
             case "shelf" -> showNative(Screen.SHELF);
@@ -1158,7 +1126,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void updateReadingTime() {
-        boolean ready = screen == Screen.TEXT ? pages != null && pages.isMeasured()
+        boolean ready = screen == Screen.TEXT ? pages != null && pages.isMeasured() && !readerOverlay.isOpen()
             : !onlineReadingInfo.document().isEmpty();
         reading.setActive(resumed && hasWindowFocus() && isReading() && ready);
     }
@@ -1241,6 +1209,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void updateReadingOverlayState() {
+        updateReadingTime();
         boolean textReading = !settingsOpen && screen == Screen.TEXT;
         eyeCareOverlay.setVisibility(textReading && !ink && readerStyle.eyeCare() ? View.VISIBLE : View.GONE);
         if (readingLayout) {
@@ -1297,7 +1266,6 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void publish() {
-        updateReadingTime();
         updateReadingSystemBars();
         updateReadingInfo();
         boolean textActive = screen == Screen.TEXT && !settingsOpen;
@@ -1550,11 +1518,57 @@ public final class MainActivity extends Activity implements Browser.Host {
         return search ? "搜索失败，请检查网络后重试。" : "无法读取目录，请检查网络后重试。";
     }
 
+    private void loadSearchData(String historyCursor, com.longbridge.nsh.NshHostReply reply) {
+        if (instance == null || switchingInstance) {
+            reply.reject("请先连接实例。");
+            return;
+        }
+        int request = screenVersion;
+        Catalog client = catalog();
+        IO.execute(() -> {
+            try {
+                Map<String, Object> result = historyCursor == null
+                    ? client.searchOptions() : client.searchHistory(historyCursor);
+                onUi(() -> {
+                    if (request != screenVersion) {
+                        reply.reject("页面已切换。");
+                        return;
+                    }
+                    if (loginRequired) {
+                        loginRequired = false;
+                        publish();
+                    }
+                    reply.resolve(result);
+                });
+            } catch (IOException | JSONException error) {
+                onUi(() -> {
+                    if (request != screenVersion) {
+                        reply.reject("页面已切换。");
+                        return;
+                    }
+                    loginRequired = isLoginError(error);
+                    if (status(error) == 404) {
+                        reply.reject(historyCursor == null ? "此实例需更新服务端才能使用高级筛选。"
+                            : "此实例暂不支持应用内搜索历史，可打开网页查看。");
+                    } else if (historyCursor != null && !loginRequired) {
+                        reply.reject(hasNetwork() ? "无法读取搜索历史，请稍后重试。" : "当前离线，联网后可查看账号搜索历史。");
+                    } else {
+                        reply.reject(catalogError(error, true));
+                    }
+                    publish();
+                });
+            }
+        });
+    }
+
     private void search(Map<String, String> params, int page, String searchId) {
         if (instance == null || switchingInstance || searchLoading) return;
         searchParams = params;
         searchError = "";
-        if (searchId == null) searchPage = null;
+        if (searchId == null) {
+            searchPage = null;
+            searchFromHistory = screen == Screen.SEARCH_HISTORY;
+        }
         if (params.get("query").isEmpty() && !params.containsKey("dir")
                 && !params.containsKey("before") && !params.containsKey("after")) {
             publish();
@@ -3044,9 +3058,11 @@ public final class MainActivity extends Activity implements Browser.Host {
             } else {
                 showNative(Screen.TODAY);
             }
-        } else if (screen == Screen.WEB && signingIn) showNative(webReturn);
+        } else if (screen == Screen.WEB && (signingIn || webReturn == Screen.HISTORY
+                || webReturn == Screen.SEARCH_HISTORY)) showNative(webReturn);
         else if (screen == Screen.WEB && browser != null && browser.canGoBack()) browser.goBack();
         else if (screen == Screen.WEB) showNative(webReturn);
+        else if (screen == Screen.DISCOVER && searchFromHistory) showNative(Screen.SEARCH_HISTORY);
         else if (screen == Screen.SHELF && currentShelfGroupId != null) {
             ShelfGroups.Group g = shelfGroups.get(currentShelfGroupId);
             currentShelfGroupId = g == null ? null : g.parentId();

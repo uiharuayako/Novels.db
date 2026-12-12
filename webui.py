@@ -31,7 +31,7 @@ from html import escape as html_escape, unescape as html_unescape
 from urllib.parse import parse_qsl, urlencode, quote as urlquote, unquote as urlunquote, urlsplit
 from recoll import recoll, rclextract, rclconfig
 import account_web
-from accounts import Store, ConflictError, NotFound, ValidationError, INTEGER_PREFERENCES
+from accounts import Store, ConflictError, NotFound, ValidationError, INTEGER_PREFERENCES, folder_name
 from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
 from webui_data import ApplicationData, MARKUP_FORMATS, json_response, request_json
 from shares import ShareLinks
@@ -1345,14 +1345,22 @@ def get_config():
     config.update(defaults)
     if config['search_timeout'] <= 0:
         raise ValueError('webui_search_timeout must be positive')
+    config['rclc_nosettings'] = int(rclconf.getConfParam('webui_nosettings') or 0)
     config['locked_search_options'] = (
         {k: defaults[k] for k in ('stem', 'collapsedups')}
-        if int(rclconf.getConfParam('webui_nosettings') or 0) else {})
+        if config['rclc_nosettings'] else {})
     # Only validated account preferences can override administrator defaults.
     preferences = account_web.current_settings().get('preferences', {})
     editable = {'stem', 'collapsedups', 'maxresults', 'perpage', 'context', 'maxchars',
                 'timefmt', 'dirdepth', 'title_link', 'csvfields', 'shortenpaths'}
-    if not int(rclconf.getConfParam('webui_nosettings') or 0):
+    if not config['rclc_nosettings']:
+        # Compact Web defaults can hide every subfolder or leave too little
+        # text to expand. Apply native defaults before explicit user choices.
+        if bottle.request.path == '/api/search':
+            config['maxchars'] = max(1200, config['maxchars'])
+            config['context'] = max(96, config['context'])
+        elif bottle.request.path == '/api/search/options':
+            config['dirdepth'] = max(1, config['dirdepth'])
         config.update({k: v for k, v in preferences.items() if k in editable})
     # Fix csvfields: get rid of invalid ones to avoid needing tests in the dump function
     cf = config['csvfields'].split()
@@ -1383,10 +1391,6 @@ def get_config():
     if val:
         if config['perpage'] == 0 or config['perpage'] > val:
             config['perpage'] = val
-
-    val = rclconf.getConfParam('webui_nosettings')
-    val = 0 if val is None else int(val)
-    config['rclc_nosettings'] = val
 
     val = preferences.get('defaultsort') if not config['rclc_nosettings'] else None
     val = val or str(rclconf.getConfParam('webui_defaultsort'))
@@ -1907,15 +1911,7 @@ def leaderboard_url(kind, period):
     return account_web.app_url('/leaderboard') + '?' + urlencode({'kind': kind, 'period': period})
 
 
-@bottle.route('/leaderboard')
-@bottle.view('leaderboard')
-def leaderboard():
-    kind = bottle.request.query.get('kind', 'folders')
-    period = bottle.request.query.get('period', 'all')
-    if kind not in LEADERBOARD_KINDS or period not in LEADERBOARD_PERIODS:
-        bottle.abort(400, '无效的排行榜筛选条件')
-
-    config = get_config()
+def leaderboard_rows(config, kind, period, limit):
     roots = tuple(dict.fromkeys(os.path.realpath(root) for root in config['dirs']))
     return_to = leaderboard_url(kind, period)
     folders, folder_access, rows = {}, {}, []
@@ -1935,7 +1931,14 @@ def leaderboard():
         relative = os.path.relpath(path, root)
         return base if relative == '.' else os.path.join(base, relative)
 
-    for document in account_store.reading_open_counts(appdata.scope(config), LEADERBOARD_PERIODS[period][1]):
+    documents = account_store.reading_open_counts(appdata.scope(config), LEADERBOARD_PERIODS[period][1])
+    if kind == 'files':
+        # Only check files on disk until the requested number of accessible books is found.
+        documents.sort(key=lambda doc: (-doc['reads'], os.path.basename(doc['source_path']).casefold(),
+                                        doc['source_path']))
+    for document in documents:
+        if kind == 'files' and (document['reads'] < 2 or len(rows) == limit):
+            break
         path = document['source_path']
         if (document['format'] not in READER_SUPPORTED_FORMATS or not current_path(path)
                 or not os.path.isfile(path) or not os.access(path, os.R_OK)):
@@ -1946,8 +1949,8 @@ def leaderboard():
             url = account_web.app_url('/reader') + '?' + urlencode({
                 'document_id': document['id'], 'return_to': return_to,
             })
-            rows.append(dict(name=os.path.basename(path), location=location(folder),
-                             reads=reads, url=url, path=path))
+            rows.append(dict(name=os.path.basename(path), location=location(folder), reads=reads,
+                             url=url, document_id=document['id'], format=document['format']))
             continue
         if folder in roots:
             continue
@@ -1956,13 +1959,23 @@ def leaderboard():
         if folder_access[folder]:
             folders[folder] = folders.get(folder, 0) + reads
 
-    if kind == 'folders':
-        rows = [dict(name=os.path.basename(path) or location(path), location=location(path),
-                     reads=reads, url=file_browser_url(path), path=path)
-                for path, reads in folders.items()]
-    rows = [row for row in rows if row['reads'] >= 2]
+    if kind == 'files':
+        return rows
+    rows = [dict(name=os.path.basename(path) or location(path), location=location(path),
+                 reads=reads, url=file_browser_url(path), path=path)
+            for path, reads in folders.items() if reads >= 2]
     rows.sort(key=lambda row: (-row['reads'], row['name'].casefold(), row['path']))
-    return dict(rows=rows[:LEADERBOARD_LIMIT],
+    return rows[:limit]
+
+
+@bottle.route('/leaderboard')
+@bottle.view('leaderboard')
+def leaderboard():
+    kind = bottle.request.query.get('kind', 'folders')
+    period = bottle.request.query.get('period', 'all')
+    if kind not in LEADERBOARD_KINDS or period not in LEADERBOARD_PERIODS:
+        bottle.abort(400, '无效的排行榜筛选条件')
+    return dict(rows=leaderboard_rows(get_config(), kind, period, LEADERBOARD_LIMIT),
                 kinds=[(label, leaderboard_url(key, period), key == kind)
                        for key, label in LEADERBOARD_KINDS.items()],
                 periods=[(label, leaderboard_url(kind, key), key == period)
@@ -2077,34 +2090,74 @@ def character_lookup_open():
         document_id=document['id'], mode=mode, resume=0, return_to=return_to)), 303)
 #}}}
 #{{{ main
+TODAY_LIMIT = 6
+
+
+def today_recommendations(config):
+    daily_date = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+    notices = []
+    try:
+        daily = appdata.daily_recommendations(config, daily_date, TODAY_LIMIT)
+    except (bottle.HTTPError, sqlite3.Error):
+        daily = []
+        notices.append('随机推荐暂时无法加载。')
+    try:
+        candidates = appdata.search_recommendations(config)
+        saved = {item['document_id'] for item in candidates}
+    except sqlite3.Error:
+        candidates, saved = [], None
+        notices.append('搜索推荐暂时无法加载。')
+    search = random.sample(candidates, TODAY_LIMIT) if len(candidates) > TODAY_LIMIT else candidates
+    try:
+        ranked = [dict(document_id=row['document_id'], title=row['name'], format=row['format'],
+                       folder_name=os.path.basename(row['location']), reads=row['reads'])
+                  for row in leaderboard_rows(config, 'files', 'week', TODAY_LIMIT)]
+    except sqlite3.Error:
+        ranked = []
+        notices.append('排行榜推荐暂时无法加载。')
+
+    # Interleave the three lists. A book can have several reasons to appear, but only one card.
+    cards = {}
+    for index in range(TODAY_LIMIT):
+        for source, books in (('random', daily), ('search', search), ('leaderboard', ranked)):
+            if index >= len(books):
+                continue
+            book = books[index]
+            key = book['document_id']
+            if key not in cards:
+                cards[key] = dict(book, primary_source=source, sources={},
+                                  on_recommendation=None if saved is None else key in saved)
+                stem, extension = os.path.splitext(book['title'])
+                if extension.lower() == '.' + book['format']:
+                    cards[key]['title'] = stem
+            card = cards[key]
+            card['sources'][source] = index + 1
+            if source == 'search':
+                card['source_query'] = book['source_query']
+            elif source == 'leaderboard':
+                card['reads'] = book['reads']
+    return dict(date=daily_date, items=list(cards.values()), search_count=len(candidates),
+                notice=''.join(notices))
+
+
+@bottle.get('/api/today')
+def today_api():
+    return json_response(today_recommendations(get_config()))
+
+
 @bottle.route('/')
 @bottle.view('main')
 def main():
     config = get_config()
-    daily_date = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
-    recommendation_notice = ''
-    try:
-        candidates = appdata.search_recommendations(config)
-    except sqlite3.Error:
-        candidates = []
-        recommendation_notice = '搜索推荐暂时无法加载，请稍后刷新重试。'
-    recommendations = random.sample(candidates, min(6, len(candidates)))
-    saved = {item['document_id'] for item in candidates}
-    try:
-        daily = appdata.daily_recommendations(config, daily_date)
-    except (bottle.HTTPError, sqlite3.Error):
-        daily = []
-        recommendation_notice += '每日推荐暂时无法加载，请稍后刷新重试。'
-    for item in daily:
-        item['on_recommendation'] = item['document_id'] in saved
+    today = today_recommendations(config)
+    for item in today['items']:
+        if item['on_recommendation'] is False:
+            item['recommendation_handle'] = account_web.sign_payload(
+                {'document_id': item['document_id']}, 'recommendation-add')
     bottle.response.headers['Vary'] = 'Cookie'
-    return { 'dirs': get_dirs(config['dirs'], config['dirdepth']),
-            'query': get_query(config), 'sorts': SORTS, 'config': config,
-            'search_recommendations': recommendations, 'daily_recommendations': daily,
-            'recommendation_count': len(candidates), 'recommendation_notice': recommendation_notice,
-            'recommendation_refresh': secrets.token_urlsafe(8),
-            'daily_date': daily_date,
-            'recent_readings': account_store.list_readings(account_web.current_user()['id'], limit=5)['items']}
+    return dict(dirs=get_dirs(config['dirs'], config['dirdepth']), query=get_query(config),
+                sorts=SORTS, config=config, today=today, leaderboard_url=leaderboard_url('files', 'week'),
+                recommendation_refresh=secrets.token_urlsafe(8) if today['search_count'] > TODAY_LIMIT else '')
 #}}}
 #{{{ results
 def search_page(config, query):
@@ -2148,17 +2201,56 @@ def search_page(config, query):
                           random.sample(list(dict.fromkeys(recommendation_ids)), min(3, len(set(recommendation_ids)))))
     return res, nres, timer
 
+def native_page_size(config):
+    # Keep native responses bounded even when the Web preference is "all".
+    return min(20, config['perpage'] or 20)
+
+
+@bottle.get('/api/search/options')
+def search_options_api():
+    config = get_config()
+    dirs = get_dirs(config['dirs'], config['dirdepth'])
+    return json_response({
+        'dirs': sorted({d for d in dirs if d != '<all>' and not re.search(r'[\ud800-\udfff]', d)}, key=str.lower),
+        'default_sort': SORTS[config['defsortidx']][0],
+        'page_size': native_page_size(config),
+        'locked': bool(config['rclc_nosettings']),
+        'stem': bool(config['stem']), 'collapsedups': bool(config['collapsedups']),
+    })
+
+
 @bottle.route('/api/search', method=['GET', 'POST'])
 def search_api():
     # A deliberate search uses the same CSRF-protected history path as the Web
     # form. GET is read-only pagination (or an unrecorded search without an ID).
     config = get_config()
-    if bottle.request.method == 'POST':
-        expression = request_json().get('query')
-        if not isinstance(expression, str):
-            return json_response({'message': '请输入检索词。'}, 400)
+    submitted = bottle.request.method == 'POST'
+    params = request_json() if submitted else bottle.request.query
+    config['perpage'] = native_page_size(config)
+    if not config['rclc_nosettings']:
+        for key in ('stem', 'collapsedups', 'perpage'):
+            if key not in params:
+                continue
+            value = str(params[key])
+            if key == 'perpage':
+                if not re.fullmatch(r'[1-9]\d?', value) or int(value) > 20:
+                    return json_response({'message': '每页结果数应为 1 至 20。'}, 400)
+                config[key] = min(config[key], int(value))
+            elif value in ('0', '1'):
+                config[key] = int(value)
+            else:
+                return json_response({'message': '无效搜索设置。'}, 400)
+    if submitted:
+        fields = {key: params.get(key, '') for key in ('query', 'dir', 'before', 'after', 'sort')}
+        if not all(isinstance(value, str) for value in fields.values()) or 'query' not in params:
+            return json_response({'message': '检索词和筛选条件必须是文本。'}, 400)
+        fields['query'] = fields['query'].strip()
+        fields['ascending'] = str(params.get('ascending', 0))
+        if fields['ascending'] not in ('0', '1'):
+            return json_response({'message': '无效排列顺序。'}, 400)
+        fields['highlight'] = 0
         try:
-            query = appdata.prepare_search(config, {'query': expression.strip(), 'highlight': 0})
+            query = appdata.prepare_search(config, fields)
         except ValidationError as error:
             return json_response({'message': str(error)}, 400)
     else:
@@ -2167,10 +2259,9 @@ def search_api():
         query['highlight'] = 0
 
     query['page'] = max(1, query['page'])
-    if not query['query'].strip():
-        return json_response({'items': [], 'page': 1, 'next_page': None, 'search_id': ''})
-    # Apply the configured bound even for users whose HTML preference is "all".
-    config['perpage'] = min(20, config['perpage'] or 20)
+    if not (query['query'].strip() or query['dir'] != '<all>' or query['before'] or query['after']):
+        return json_response({'items': [], 'page': 1, 'page_size': config['perpage'], 'total': 0,
+                              'next_page': None, 'search_id': ''})
     res, total, _ = search_page(config, query)
     page_size = config['perpage']
     page = query['page']
@@ -2180,7 +2271,9 @@ def search_api():
         preview_only = supported and not hit['reader_resumable']
         item = {
             'title': hit['label'], 'format': hit.get('reader_format', ''),
-            'snippet': html_unescape(hit.get('snippet', ''))[:600],
+            'folder': folder_name(urlunquote(urlsplit(hit['source_url']).path)),
+            'author': hit['author'], 'modified': timestr(hit['mtime'], '%Y-%m-%d') if hit['mtime'] else '',
+            'snippet': html_unescape(hit.get('snippet', ''))[:2000],
             'document_id': hit['document_id'] if supported and not preview_only else None,
         }
         if preview_only:
@@ -2188,7 +2281,8 @@ def search_api():
             item['preview_url'] = account_web.app_url('/reader') + '?' + urlencode(preview_query)
         items.append(item)
     return json_response({
-        'items': items, 'page': page, 'next_page': page + 1 if page * page_size < total else None,
+        'items': items, 'page': page, 'page_size': page_size, 'total': total,
+        'next_page': page + 1 if page * page_size < total else None,
         'search_id': query.get('search_id', ''),
     })
 
@@ -2240,8 +2334,8 @@ def reader():
     results_query_string = urlencode(search_query, doseq=True, encoding='utf-8')
     results_url = account_web.app_url('/results') + '?' + results_query_string
     return_to = bottle.request.query.getunicode('return_to', '')
-    if return_to:
-        results_url = account_web.safe_next(return_to)
+    if return_to and account_web.safe_next(return_to) == return_to:
+        results_url = return_to
     session = account_web.current_session()
     account = {
         'userId': account_web.current_user()['id'], 'sessionId': session['id'],
@@ -2258,7 +2352,10 @@ def reader():
             'pageNumber': select_int([bottle.request.query.get('reader_page')], default=0, minimum=0),
         },
     }
-    results_labels = {account_web.app_url('/files'): '返回文件浏览',
+    results_labels = {account_web.app_url('/'): '返回每日推荐',
+                      account_web.app_url('/history'): '返回历史记录',
+                      account_web.app_url('/bookshelf'): '返回书架',
+                      account_web.app_url('/files'): '返回文件浏览',
                       account_web.app_url('/leaderboard'): '返回排行榜',
                       account_web.app_url('/character-lookup'): '返回词库速查'}
     return {

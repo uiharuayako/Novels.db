@@ -15,17 +15,19 @@
 
 The project targets search and reading across very large novel libraries. Capacity and query performance depend on the collection, Recoll index and deployment resources. ND can use an existing index, and administrators can build and maintain an index from the web interface.
 
-![Novels.db discovery page with full-text search, recent reading and novel recommendations](docs/images/discovery.png)
+![Novels.db discovery page with full-text search and daily recommendations](docs/images/discovery.png)
 
 ## Android app
 
 Install the [signed APK](https://github.com/uiharuayako/Novels.db/releases/latest) on a phone, tablet or E Ink device running Android 8.0 or later. Open **Connect to an instance** (连接实例), enter the full URL of an existing Novels.db instance, such as `https://example.org/library/`, and sign in with your existing account.
 
 - **Discover and Files.** Native search in Discover requires server 0.2.0 or later. Web Discover opens the instance’s recommendations and filters and works with older instances.
-- **Save books to your shelf.** Tap a supported book in Discover or Files to save the original to your device and open it. TXT and Markdown source files up to 32 MiB support in-app pagination and local progress. History and reading analytics in More show activity on this device.
+- **Save books to your shelf.** Tap a supported book in Today, Discover or More → Files to save the original to your device and open it. TXT and Markdown source files up to 32 MiB support in-app pagination and local progress.
+- **History and reading statistics.** Use More → History to reopen local books or repeat searches from your account. Reading analytics shows reading time and opens on this device, books on your shelf, and how many downloads you have opened.
 - **Read full screen.** The footer shows your progress. Tap the left margin to go back, or tap the right side or swipe left to go forward. Use Page Up / Page Down or the arrow keys. More → Settings offers volume-key paging and high-contrast E Ink mode.
 
 <p align="center">
+  <img src="docs/images/android-today.png" width="248" alt="Daily picks in the Today tab on Android">
   <img src="docs/images/android-search.png" width="248" alt="Full-text search in the Novels.db Android app">
   <img src="docs/images/android-eink.png" width="248" alt="Offline reading with E Ink page controls in the Novels.db Android app">
 </p>
@@ -37,7 +39,7 @@ Installation, format support and build instructions are in the [Android guide](a
 | Feature | What it provides |
 | --- | --- |
 | Full-text search | Recoll query syntax, phrases, directory/date filters, match snippets and CSV / JSON export. |
-| Discovery | Continue recent books, revisit search recommendations and explore daily picks. |
+| Daily picks | On the web homepage and the Android Today tab, browse one list of random picks, personal search suggestions and the top books of the past seven days. Filter by source. |
 | Personal bookshelf | Save books or folders, switch grid/list views and resume reading. |
 | Browser reader | Continuous reading, contents, in-book search, typography controls and focus mode. |
 | Accounts and sync | Per-account history, progress and preferences, with explicit choices for conflicting positions. |

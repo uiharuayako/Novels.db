@@ -65,6 +65,9 @@ def continuity_index(tmp_path_factory):
     books.mkdir()
     config.mkdir()
     (books / 'paged.txt').write_text(''.join(f'pagedcontinuitytoken line {number:04d} ' + 'ordinary text ' * 10 + '\n' for number in range(90)), encoding='utf-8')
+    (books / 'chinese').mkdir()
+    (books / 'chinese' / 'preview.txt').write_text(
+        '远处街道上亮起了灯。列车拐过弯道，晴空下的田野和村庄渐渐远去。\n' * 10, encoding='utf-8')
     with zipfile.ZipFile(books / 'indexed-members.zip', 'w') as archive:
         archive.writestr('one.txt', 'memberoneuniquetoken <literal> only member one')
         archive.writestr('two.txt', 'membertwouniquetoken only member two')
@@ -276,6 +279,7 @@ def test_native_search_auth_paging_and_stable_document_identity(site):
     client.post_json('/api/search', {'query': 'sharedgalaxy'}, status=403)
     first = post_json(client, '/api/search', {'query': 'sharedgalaxy'}).json
     assert first['page'] == 1 and first['next_page'] == 2 and first['search_id']
+    assert first['total'] == 3 and first['page_size'] == 1
     assert len(first['items']) == 1 and len(history_rows(site)) == 1
     second = client.get('/api/search', {
         'query': 'sharedgalaxy', 'page': 2, 'search_id': first['search_id'],
@@ -289,15 +293,108 @@ def test_native_search_auth_paging_and_stable_document_identity(site):
     assert len(history_rows(site)) == 1
 
     searched = client.get('/api/search', {'query': 'alphatoken'}).json['items'][0]
-    assert set(searched) == {'title', 'format', 'snippet', 'document_id'}
+    assert set(searched) == {'title', 'format', 'snippet', 'document_id', 'folder', 'author', 'modified'}
+    assert searched['folder'] == 'books' and searched['modified'] == time.strftime(
+        '%Y-%m-%d', time.localtime((site.books / 'alpha.txt').stat().st_mtime))
     assert searched['format'] == 'txt' and 'alphatoken' in searched['snippet']
     opened = client.get('/files/open', {'path': str(site.books / 'alpha.txt')}, status=303)
     assert parse_qs(urlsplit(opened.location).query)['document_id'] == [searched['document_id']]
     assert client.get('/api/reader/book', {'document_id': searched['document_id']}).json['book']['name'] == 'alpha.txt'
     client.get('/json', {'query': 'alphatoken'}, status=403)
     empty = client.get('/api/search', {'query': 'tokennotinlibrary'}).json
-    assert not empty['items'] and empty['next_page'] is None
+    assert empty['total'] == 0 and not empty['items'] and empty['next_page'] is None
 
+
+def test_native_search_history_scoped_replay_and_deletion(site):
+    path = '/api/search/history'
+    TestApp(site.app).get(path, status=401)
+    client = client_for(site, prefix='/library')
+    client.get(path, {'cursor': 'invalid'}, status=400)
+    post_json(client, '/api/search', {'query': 'tokennotinlibrary'})
+    client.get(search_for(client, 'sharedgalaxy'))
+    fields = {'query': '', 'dir': 'books', 'before': '2001', 'stem': '1', 'ascending': '1'}
+    filtered = post_json(client, '/api/search', fields).json
+    assert client_for(site, 'bob').get(path).json['items'] == []
+    response = client.get(path)
+    assert 'no-store' in response.headers['Cache-Control']
+    page = response.json
+    assert page['enabled'] and page['next_cursor'] is None
+    latest, earlier, empty = page['items']
+    assert empty['result_count'] == 0
+    assert latest == {'id': filtered['search_id'], 'params': fields, 'result_count': filtered['total'],
+                      'completed_at': int(history_rows(site)[0]['completed_at'] * 1000)}
+    assert earlier['params'] == {'query': 'sharedgalaxy', 'sort': 'filename', 'ascending': '1'}
+    assert earlier['result_count'] == 3
+    site.store.save_settings(site.alice['id'], flags={'search_history_enabled': False})
+    assert post_json(client, '/api/search', earlier['params']).json['total'] == 3
+    assert client.get(path).json == dict(page, enabled=False)
+    post_form(client, '/history/search/delete', {'id': latest['id']})
+    assert client.get(path).json['items'] == [earlier, empty]
+
+
+def test_native_search_filters_and_return_to_first_page(site):
+    TestApp(site.app).get('/api/search/options', status=401)
+    site.store.save_settings(site.alice['id'], preferences={'perpage': 50})
+    client = client_for(site)
+    options = client.get('/api/search/options').json
+    assert options['dirs'] == ['books'] and options['page_size'] == 20
+    assert not options['locked'] and not options['stem']
+    fields = dict(query='sharedgalaxy', dir='books', after='2000', before='2099-12',
+                  sort='filename', ascending='1', perpage='2', stem='1', collapsedups='1')
+    first = post_json(client, '/api/search', fields).json
+    assert first['total'] == 3 and first['page_size'] == 2 and first['next_page'] == 2
+    assert [item['title'] for item in first['items']] == ['alpha.txt', 'beta.txt']
+    page = dict(fields, search_id=first['search_id'])
+    last = client.get('/api/search', dict(page, page=2)).json
+    assert last['page'] == 2 and last['next_page'] is None and len(last['items']) == 1
+    assert client.get('/api/search', dict(page, page=1)).json == first
+    event, = history_rows(site)
+    assert event['query'] == dict(query='sharedgalaxy', dir='books', after='2000', before='2099-12',
+                                  sort='filename', ascending=1)
+    assert event['settings_snapshot']['stem'] == event['settings_snapshot']['collapsedups'] == 1
+    assert not client.get('/api/search/options').json['stem']
+    assert post_json(client, '/api/search', {'query': '', 'dir': 'books'}).json['total'] > 0
+    assert post_json(client, '/api/search', dict(fields, before='2001')).json['total'] == 0
+    for invalid in ({'after': '2025/1'}, {'sort': 'invalid'}, {'dir': []}, {'perpage': '0'}, {'stem': '2'}):
+        post_json(client, '/api/search', dict(fields, **invalid), status=400)
+
+
+def test_native_search_respects_locked_settings(site):
+    (site.config / 'recoll.conf').write_text(site.base_config + 'webui_nosettings = 1\n', encoding='utf-8')
+    client = client_for(site)
+    assert client.get('/api/search/options').json['locked']
+    result = post_json(client, '/api/search', {'query': 'universe', 'stem': '1', 'perpage': '20'}).json
+    assert result['total'] == 1 and result['page_size'] == 1
+
+
+def test_native_search_folder_choices_with_shallow_web_defaults(site):
+    library = site.root / 'library'
+    (library / 'fiction').mkdir(parents=True)
+    config = site.base_config.replace(str(site.books), str(library)) + 'webui_dirdepth = 0\n'
+    (site.config / 'recoll.conf').write_text(config, encoding='utf-8')
+    client = client_for(site)
+    assert client.get('/api/search/options').json['dirs'] == ['library', 'library/fiction']
+    site.store.save_settings(site.alice['id'], preferences={'dirdepth': 0})
+    assert client.get('/api/search/options').json['dirs'] == ['library']
+    (site.config / 'recoll.conf').write_text(config + 'webui_nosettings = 1\n', encoding='utf-8')
+    assert client_for(site, 'bob').get('/api/search/options').json['dirs'] == ['library']
+
+
+def test_native_search_has_expandable_plain_text_preview(continuity_site):
+    (continuity_site.config / 'recoll.conf').write_text(
+        continuity_site.base_config + 'webui_context = 25\nwebui_maxchars = 300\n', encoding='utf-8')
+    client = client_for(continuity_site)
+    result = post_json(client, '/api/search', {'query': 'pagedcontinuitytoken'}).json
+    snippet = result['items'][0]['snippet']
+    assert 300 < len(snippet) <= 2000
+    assert 'pagedcontinuitytoken' in snippet and '<span' not in snippet
+    form = next(form for form in client.get('/settings').forms.values() if form.action.endswith('/set'))
+    assert form['context'].value == '25' and form['maxchars'].value == '300'
+    chinese = client.get('/api/search', {'query': '晴空'}).json['items'][0]['snippet']
+    assert '晴空' in chinese and len(chinese) > 200
+    continuity_site.store.save_settings(continuity_site.alice['id'], preferences={'context': 25, 'maxchars': 300})
+    shorter = client.get('/api/search', {'query': '晴空'}).json['items'][0]['snippet']
+    assert '晴空' in shorter and len(shorter) < len(chinese)
 
 
 def test_search_event_completes_once_and_reads_never_add_events(site):

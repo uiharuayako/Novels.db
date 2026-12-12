@@ -1161,7 +1161,7 @@ function searchDescription(params: SearchRequest) {
   const sort = searchSorts.find((item) => item.value === params.sort)?.title;
   return [
     params.dir, params.after && params.after + " 起", params.before && params.before + " 前",
-    sort && sort + (params.ascending ? "升序" : "降序"),
+    sort ? sort + (params.ascending === "1" ? "升序" : "降序") : params.ascending === "1" && "升序",
   ].filter(Boolean).join(" · ");
 }
 
@@ -1231,6 +1231,9 @@ function HistoryPage(props: {
   open: (id: string) => void; manage: (id: string) => void;
 }) {
   const searching = () => props.state.screen === "search_history";
+  const sections = [
+    { screen: "history", label: "阅读历史" }, { screen: "search_history", label: "搜索历史" },
+  ] as const;
   const books = () => props.state.history ?? [];
   return (
     <Page>
@@ -1241,13 +1244,13 @@ function HistoryPage(props: {
         </If>
       </View>
       <View style={{ flexDirection: "row", backgroundColor: props.theme.panel, padding: 3, borderRadius: 11 }}>
-        {["阅读历史", "搜索历史"].map((label, index) => (
-          <Button accessibilityLabel={label} selected={searching() === (index === 1)}
+        {sections.map((section) => (
+          <Button accessibilityLabel={section.label} selected={props.state.screen === section.screen}
             selectedStyle={{ backgroundColor: props.theme.accent }}
-            onPress={() => { if (searching() !== (index === 1)) props.navigate(index ? "search_history" : "history"); }}
+            onPress={() => { if (props.state.screen !== section.screen) props.navigate(section.screen); }}
             style={{ flex: 1, minHeight: 44, borderRadius: 8, alignItems: "center", justifyContent: "center" }}>
             <Text style={{ fontSize: 15, fontWeight: "600",
-              color: searching() === (index === 1) ? props.theme.onAccent : props.theme.muted }}>{label}</Text>
+              color: props.state.screen === section.screen ? props.theme.onAccent : props.theme.muted }}>{section.label}</Text>
           </Button>
         ))}
       </View>
@@ -1362,11 +1365,11 @@ function Analysis(props: { theme: Theme; state: State }) {
         <If when={!props.state.shelfLoading}>
           <TextNotice theme={props.theme}>{props.state.localShelfOnly
             ? "未连接账号书架，书架本数仅统计本机下载。"
-            : "书架按本机下载和账号收藏去重统计。" + (props.state.shelfFolders
-              ? "另有 " + props.state.shelfFolders + " 个收藏文件夹。" : "")}</TextNotice>
+            : "下载与账号收藏已去重" + (props.state.shelfFolders
+              ? "，另有 " + props.state.shelfFolders + " 个收藏文件夹。" : "。")}</TextNotice>
         </If>
       </If>
-      <TextNotice theme={props.theme}>次数按本机成功打开书籍统计。时长只累计应用内阅读器在前台显示正文的时间。</TextNotice>
+      <TextNotice theme={props.theme}>本机每次成功打开书籍计 1 次。仅在应用内前台阅读时计时。</TextNotice>
     </Page>
   );
 }
