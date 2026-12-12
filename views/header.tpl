@@ -5,7 +5,7 @@
     <title>Novels.db{{title}}</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="{{app_url('/static/style.css')}}?v=reader-mobile-4">
-    <link rel="stylesheet" href="{{app_url('/static/accounts.css')}}?v=admin-users-nav-1">
+    <link rel="stylesheet" href="{{app_url('/static/accounts.css')}}?v=admin-users-nav-2">
     <link rel="stylesheet" href="{{app_url('/static/app-ui.css')}}?v=nav-icons-1">
     <script src="{{app_url('/static/jquery.js')}}"></script>
     <script src="{{app_url('/static/extra.js')}}?v=history-dates-1"></script>

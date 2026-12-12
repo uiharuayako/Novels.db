@@ -79,7 +79,11 @@
       <a href="{{app_url('/shares/new')}}?document_id={{d['document_id']}}">分享此书</a>
       <a href="{{app_url('/shares/new')}}?document_id={{d['document_id']}}&amp;mode=folder">分享当前文件夹</a>
       %end
-      <a href="{{download_url}}">下载文档</a><a href="{{preview_url}}" target="_blank" rel="noopener">预览文档</a><a href="{{url}}">打开源文件</a>
+      <a href="{{download_url}}">下载文档</a>
+      %if reader_supported:
+      <a href="{{preview_url}}" target="_blank" rel="noopener">预览文档</a>
+      %end
+      <a href="{{url}}">打开源文件</a>
       %if config["permlinks"] and config["res_permlink"]:
       <a href="{{app_url('/results')}}?{{query_string}}">永久链接</a>
       %end

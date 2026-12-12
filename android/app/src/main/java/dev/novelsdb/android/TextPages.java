@@ -208,10 +208,6 @@ final class TextPages {
         return true;
     }
 
-    int progress() {
-        return text.isEmpty() ? 100 : Math.round(100f * end(page) / text.length());
-    }
-
     int endOffset() { return end(page); }
 
     float progressFraction() {
@@ -236,7 +232,6 @@ final class TextPages {
         return raw.substring(0, end) + "…";
     }
 
-    int pageNumber() { return page + 1; }
     int position() { return starts.get(page); }
 
     CharSequence content() {

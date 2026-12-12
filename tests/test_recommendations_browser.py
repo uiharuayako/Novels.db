@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+from uuid import uuid4
 
 import pytest
 
@@ -9,6 +10,7 @@ from test_webui_integration import (
     recoll_index, site, client_for, book_for, post_json, progress_body,
 )
 from test_app_experience_browser import route_site, PREFIX
+from test_leaderboard import add_file
 
 sync_playwright = pytest.importorskip('playwright.sync_api').sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,28 +46,68 @@ def test_recommendation_controls_and_refresh(site, width):
         toggle.click()
         page.wait_for_function("document.querySelector('.app-recommendation-toggle').getAttribute('aria-pressed') === 'true'")
         page.goto('http://recoll.test' + PREFIX + '/')
-        assert page.locator('.app-reading-progress progress').get_attribute('value') == '37.5'
-        assert page.locator('#search-recommendations .app-recommendation-card').count() == 1
-        daily_ids = page.locator('#daily-recommendations .app-recommendation-card').evaluate_all('nodes => nodes.map(node => node.dataset.documentId)')
+        assert '继续阅读' not in page.locator('main').inner_text()
+        cards = page.locator('#today-books article')
+        assert cards.count() == 5
+        refresh = page.get_by_role('button', name='换一批搜索推荐')
+        assert refresh.count() == 0
+        page.get_by_role('button', name='排行榜推荐').click()
+        assert cards.count() == 0 and page.get_by_role('status').is_visible()
+        page.get_by_role('button', name='搜索推荐', exact=True).click()
+        assert cards.count() == 1 and cards.get_attribute('data-search') == '1'
+        random = page.get_by_role('button', name='随机推荐')
+        random.click()
+        daily_ids = cards.evaluate_all('nodes => nodes.map(node => node.dataset.documentId)')
+        assert len(set(daily_ids)) == 5
+        # The selected filter and the redirected form share a fragment, so wait for the new page.
+        def loaded(response):
+            return response.request.is_navigation_request() and response.status == 200
+
+        unsaved = cards.locator('form').filter(has=page.locator('button[aria-pressed="false"]')).first
+        document_id = unsaved.locator('[name="document_id"]').input_value()
+        with page.expect_response(loaded):
+            unsaved.get_by_role('button').click()
+        page.wait_for_url('**/#random-recommendations')
+        assert random.get_attribute('aria-pressed') == 'true'
+        page.get_by_role('button', name='搜索推荐', exact=True).click()
+        card = page.locator(f'#today-books [data-document-id="{document_id}"]')
+        assert card.count() == 1
+        with page.expect_response(loaded):
+            card.get_by_role('button').click()
+        page.wait_for_url('**/#search-recommendations')
+        assert card.count() == 0 and cards.count() == 1
+        assert page.locator('.app-section-count').text_content() == '5'
+        extra = [add_file(site, client, f'pool/book-{i}.txt')['id'] for i in range(7)]
+        site.store.add_recommendations(site.alice['id'], extra, 'sharedgalaxy')
+        for count, item in enumerate(extra, 2):
+            for _ in range(count):
+                site.store.record_reading_open(item, uuid4().hex)
+        page.reload()
+        assert cards.count() == 6
         for _ in range(2):
             with page.expect_request(lambda request: request.is_navigation_request() and '/library/?' in request.url):
-                page.get_by_role('button', name='换一批搜索推荐').click()
+                refresh.click()
             page.wait_for_load_state()
-        assert page.locator('#daily-recommendations .app-recommendation-card').evaluate_all('nodes => nodes.map(node => node.dataset.documentId)') == daily_ids
-        unsaved = page.locator('#daily-recommendations form').filter(has=page.locator('button[aria-pressed="false"]')).first
-        document_id = unsaved.locator('[name="document_id"]').input_value()
-        unsaved.get_by_role('button').click()
-        page.wait_for_url('**/#daily-recommendations')
-        card = page.locator(f'#search-recommendations .app-recommendation-card[data-document-id="{document_id}"]')
-        assert card.count() == 1
-        card.get_by_role('button').click()
-        page.wait_for_url('**/#search-recommendations')
-        assert page.locator(f'#search-recommendations .app-recommendation-card[data-document-id="{document_id}"]').count() == 0
-        assert page.locator('.app-section-count').text_content() == '1'
+            assert cards.count() == 6
+        random.click()
+        assert cards.evaluate_all('nodes => nodes.map(node => node.dataset.documentId)') == daily_ids
+        page.get_by_role('button', name='排行榜推荐').click()
+        assert cards.evaluate_all('nodes => nodes.map(node => node.dataset.documentId)') == extra[:0:-1]
+        assert refresh.is_hidden()
+        page.get_by_role('button', name='全部', exact=False).first.click()
+        combined = cards.evaluate_all('nodes => nodes.map(node => node.dataset.documentId)')
+        assert len(combined) == len(set(combined)) == int(page.locator('.app-section-count').text_content())
+        assert set(daily_ids + extra[:0:-1]) <= set(combined)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         previews = ROOT / '.tmp/ux-previews'
         previews.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(previews / f'recommendations-{width}.png'), full_page=True)
+        cover = cards.first.locator('.app-book-cover')
+        cover.scroll_into_view_if_needed()
+        box = cover.bounding_box()
+        page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        page.wait_for_url('**/reader?**')
+        assert page.get_by_role('link', name='返回每日推荐').count() == 1
         assert not errors, errors
         browser.close()
 

@@ -52,7 +52,7 @@
       >
         <div class="app-book-cover" aria-hidden="true">
           <span>{{item['format'].upper()}}</span>
-          <svg viewBox="0 0 60 48"><circle cx="42" cy="11" r="6"/><path opacity=".26" d="M0 9C22 12 28 37 60 26V48H0Z"/><path opacity=".48" d="M0 34C31 37 34 15 60 15V48H0Z"/><path opacity=".6" d="M0 22C24 22 38 46 60 33V48H0Z"/></svg>
+          {{!nav_icons['hills']}}
         </div>
         <div class="app-recommendation-body">
           <div class="app-recommendation-origin">

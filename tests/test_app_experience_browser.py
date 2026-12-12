@@ -139,8 +139,9 @@ def test_search_reading_entry_and_responsive_chrome(site, width):
         route_site(page, client)
         page.goto('http://recoll.test' + PREFIX + '/')
         assert page.locator('.account-nav [aria-current=page]').text_content() == '发现文档'
-        assert page.locator('.app-reading-progress progress').get_attribute('value') == '37.5'
-        assert page.locator('.app-continue-card').get_attribute('href').startswith(PREFIX + '/reader?document_id=')
+        assert page.get_by_role('heading', name='继续阅读').count() == 0
+        assert page.locator('.app-reading-progress, .app-continue-card').count() == 0
+        assert page.locator('.app-home-heading a').get_attribute('href') == PREFIX + '/bookshelf'
         page.locator('#main-content').focus()
         page.keyboard.press('/')
         assert page.locator('#library-query').evaluate('node => node === document.activeElement')
@@ -193,7 +194,7 @@ def test_search_reading_entry_and_responsive_chrome(site, width):
         browser.close()
 
 
-@pytest.mark.parametrize('width', [1280, 390])
+@pytest.mark.parametrize('width', [1280, 390, 320])
 def test_history_replays_date_filters_without_creating_calendars(site, width):
     chromium = os.environ.get('RECOLL_TEST_CHROMIUM') or shutil.which('chromium')
     if not chromium:
@@ -219,10 +220,34 @@ def test_history_replays_date_filters_without_creating_calendars(site, width):
         assert reading.get_by_role('heading', name=book['title']).is_visible()
         assert reading.locator('time[datetime]').is_visible()
         assert reading.locator('progress').get_attribute('value') == '37.5'
-        assert reading.get_by_role('link', name='继续阅读').get_attribute('href') == (
-            PREFIX + '/reader?document_id=' + book['documentId']
-        )
-        assert page.get_by_role('link', name='阅读进度', exact=True).get_attribute('href') == PREFIX + '/history?tab=progress'
+        assert reading.get_by_role('link', name='继续阅读').get_attribute('href') == PREFIX + '/reader?' + urlencode({
+            'document_id': book['documentId'], 'return_to': PREFIX + '/history',
+        })
+        assert page.locator('main a[href*="tab=progress"], main a[href*="tab=saved"]').count() == 0
+        menu = reading.locator('summary')
+        menu.focus()
+        menu.press('Enter')
+        assert reading.get_by_role('button', name='清除进度').is_visible()
+        page.keyboard.press('Escape')
+        assert menu.evaluate('el => el === document.activeElement && !el.parentElement.open')
+        title = reading.get_by_role('heading', name=book['title'])
+        title.scroll_into_view_if_needed()
+        box = title.bounding_box()
+        page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        page.wait_for_url('**/reader?**')
+        page.get_by_role('link', name='返回历史记录').click()
+        page.wait_for_url('**/history')
+        menu.click()
+        with page.expect_response(lambda r: r.request.is_navigation_request() and r.status == 200):
+            reading.get_by_role('button', name='移除最近阅读').click()
+        assert reading.get_by_role('heading', name=book['title']).count() == 0
+        reading.get_by_role('link', name='查看仅保留进度的书').click()
+        page.wait_for_url('**/history?tab=saved')
+        assert page.get_by_role('heading', name=book['title']).is_visible()
+        assert page.locator('main progress').get_attribute('value') == '37.5'
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('main').get_by_role('link', name='历史记录').click()
+        page.wait_for_url('**/history')
         search = page.get_by_role('region', name='搜索历史')
         assert search.get_by_role('heading', name='sharedgalaxy').is_visible()
         replay = search.locator('form').filter(has=page.locator('input[name="replay_id"]'))
@@ -255,6 +280,9 @@ def test_search_empty_state_and_no_script_forms(site):
         page.wait_for_url('**/results?**')
         assert page.locator('#found b').text_content() == '0'
         assert page.get_by_role('heading', name='还没有找到匹配的文档').is_visible()
+        page.get_by_role('link', name='修改搜索词').click()
+        assert page.locator('#library-query').input_value() == 'missingdocumentzzzz'
+        assert page.locator('#library-query').evaluate('el => el === document.activeElement')
         page.get_by_text('筛选与排序', exact=False).first.click()
         assert page.get_by_label('所在文件夹').is_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

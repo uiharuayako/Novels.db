@@ -36,46 +36,54 @@
     const outline = document.getElementById('reader-toc-list');
     const progress = document.getElementById('reader-progress-label');
     const range = document.getElementById('reader-progress-range');
-    window.addEventListener('message', function connectReaderInfo(event) {
-      const port = event.ports[0];
-      if (event.data !== 'novels-reader-info' || event.source || !port) return;
-      window.removeEventListener('message', connectReaderInfo);
-      const clean = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 256);
-      let previous;
-      const send = () => {
-        const format = meta?.querySelector('.reader-format-tag')?.textContent;
-        const name = title?.textContent;
-        let left, right;
-        if (format?.trim().toUpperCase() === 'EPUB') {
-          const rendition = stage?.querySelector('.reader-epub-slot-frame') ? window.rendition : null;
-          left = rendition?.book?.title || name;
-          const position = rendition?.getPosition?.();
-          const heading = outline?.querySelector('[aria-current="location"]');
-          right = heading?.dataset.sectionIndex === String(position?.chapterDocIndex)
-            ? heading.textContent : position?.chapterTitle;
-        } else if (format) {
-          const path = books?.querySelector('[aria-current="true"] small')?.textContent;
-          const parts = path?.split('/').filter(Boolean) || [];
-          left = meta.querySelector('.reader-folder-name')?.textContent || parts[parts.length - 2] || '未归类';
-          right = parts[parts.length - 1] || name;
+    if (!window.__novelsReaderInfoListening) {
+      window.__novelsReaderInfoListening = true;
+      let activePort;
+      let activeObserver;
+      window.addEventListener('message', (event) => {
+        const port = event.ports[0];
+        if (event.data !== 'novels-reader-info' || event.source || !port) return;
+        activePort?.close?.();
+        activeObserver?.disconnect();
+        activePort = port;
+        const clean = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 256);
+        let previous;
+        const send = () => {
+          const format = meta?.querySelector('.reader-format-tag')?.textContent;
+          const name = title?.textContent;
+          let left, right;
+          if (format?.trim().toUpperCase() === 'EPUB') {
+            const rendition = stage?.querySelector('.reader-epub-slot-frame') ? window.rendition : null;
+            left = rendition?.book?.title || name;
+            const position = rendition?.getPosition?.();
+            const heading = outline?.querySelector('[aria-current="location"]');
+            right = heading?.dataset.sectionIndex === String(position?.chapterDocIndex)
+              ? heading.textContent : position?.chapterTitle;
+          } else if (format) {
+            const path = books?.querySelector('[aria-current="true"] small')?.textContent;
+            const parts = path?.split('/').filter(Boolean) || [];
+            left = meta.querySelector('.reader-folder-name')?.textContent || parts[parts.length - 2] || '未归类';
+            right = parts[parts.length - 1] || name;
+          }
+          const data = JSON.stringify({ left: clean(left), right: clean(right),
+            document: clean(stage?.dataset.openedDocument),
+            progress: clean(range?.disabled ? '' : progress?.textContent) });
+          if (data !== previous) {
+            previous = data;
+            activePort.postMessage(data);
+          }
+        };
+        const observer = new MutationObserver(send);
+        activeObserver = observer;
+        for (const element of [title, meta, books, outline, progress]) {
+          if (element) observer.observe(element, { subtree: true, childList: true, characterData: true,
+            attributeFilter: ['aria-current'] });
         }
-        const data = JSON.stringify({ left: clean(left), right: clean(right),
-          document: clean(stage?.dataset.openedDocument),
-          progress: clean(range?.disabled ? '' : progress?.textContent) });
-        if (data !== previous) {
-          previous = data;
-          port.postMessage(data);
-        }
-      };
-      const observer = new MutationObserver(send);
-      for (const element of [title, meta, books, outline, progress]) {
-        if (element) observer.observe(element, { subtree: true, childList: true, characterData: true,
-          attributeFilter: ['aria-current'] });
-      }
-      if (range) observer.observe(range, { attributeFilter: ['disabled'] });
-      if (stage) observer.observe(stage, { attributeFilter: ['data-opened-document'] });
-      send();
-    });
+        if (range) observer.observe(range, { attributeFilter: ['disabled'] });
+        if (stage) observer.observe(stage, { attributeFilter: ['data-opened-document'] });
+        send();
+      });
+    }
 
     const tools = reader.querySelector('.reader-toolbar-right');
     if (tools) {

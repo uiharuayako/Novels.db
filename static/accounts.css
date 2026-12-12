@@ -92,7 +92,7 @@
 .history-info .account-muted { margin: 0; overflow-wrap: anywhere; line-height: 1.65; }
 .history-info .app-reading-progress { margin-top: 7px; }
 .history-item .account-actions { gap: 4px; margin: 0; flex: none; }
-.history-item .history-action svg { display: none; }
+.history-item .history-action svg { display: none; width: 18px; height: 18px; stroke: currentColor; }
 .history-item .account-actions .history-action, .history-item .account-actions .history-remove, .history-item .app-result-more > summary {
   border: 0; background: transparent; color: var(--account-green); min-height: 44px; padding: 8px; font-size: 14px; font-weight: 550;
 }

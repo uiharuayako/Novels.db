@@ -216,6 +216,7 @@ final class PageTurnAnimator {
         }
 
         curlView.setVisibility(View.GONE);
+        curlView.recycleBitmaps();
         adjacent.setVisibility(View.VISIBLE);
         boolean horizontalShadow = mode != ReaderStyle.FlipMode.SCROLL;
         FrameLayout.LayoutParams shadowLp = (FrameLayout.LayoutParams) edgeShadow.getLayoutParams();
@@ -500,13 +501,10 @@ final class PageTurnAnimator {
                 float w0 = w - bezStart1.x;
                 float w1 = Math.abs(w - touch.x);
                 float w2 = Math.abs(corner.y - touch.y);
-                float w3 = Math.max(0.001f, w0 - w1);
                 float w4 = (w * w1) / w0;
                 touch.x = Math.min(w - 1.5f * dp, w - w4);
                 float h1 = (float) Math.hypot(w1, w2);
                 if (h1 > 0.5f) {
-                    float w5 = Math.max(0f, (w * h1) / w0 - w4);
-                    float yDelta = (float) Math.sqrt(Math.max(0f, w5 * w5 + 2f * w4 * w5));
                     // Keep same vertical side relative to corner.
                     float safeDelta = (w2 * w4) / Math.max(0.001f, w1);
                     touch.y = corner.y > 0f

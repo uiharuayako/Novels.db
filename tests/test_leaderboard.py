@@ -73,6 +73,10 @@ def test_rolling_windows_count_only_direct_non_root_folders_before_limiting(site
     assert rows(client, 'files', 'week') == [
         ('same.txt', 'series/left', 3), ('root.txt', base, 2),
         ('same.txt', base + '/series-old/left', 2)]
+    today = client.get('/api/today').json
+    ranked = sorted((item['sources']['leaderboard'], item['document_id'], item['reads'])
+                    for item in today['items'] if 'leaderboard' in item['sources'])
+    assert ranked == [(1, first['id'], 3), (2, direct['id'], 2), (3, second['id'], 2)]
     assert rows(client, 'folders', 'all') == [
         ('left', 'series/left', 4), ('left', base + '/series-old/left', 3)]
     assert rows(client, 'folders', 'day') == [('left', 'series/left', 3)]
@@ -182,6 +186,7 @@ def test_shared_receipts_keep_history_private_and_respect_scope(site):
         site.base_config + f'topdirs = {elsewhere}\n', encoding='utf-8')
     post_json(bob, route, dict(body, read_id=uuid4().hex), status=404)
     assert rows(bob) == []
+    assert not any('leaderboard' in item['sources'] for item in bob.get('/api/today').json['items'])
 
 
 def test_existing_database_replays_cleanup_and_restore(tmp_path, monkeypatch):

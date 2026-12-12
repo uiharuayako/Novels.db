@@ -90,7 +90,7 @@ final class ReaderText {
     private static String excerpt(String text, int start, int end) {
         int from = Math.max(0, start - 28);
         int to = Math.min(text.length(), Math.min(start + 64, end) + 28);
-        if (Character.isLowSurrogate(text.charAt(from))) from--;
+        if (from > 0 && Character.isLowSurrogate(text.charAt(from))) from--;
         if (to < text.length() && Character.isLowSurrogate(text.charAt(to))) to++;
         return (from > 0 ? "…" : "") + text.substring(from, to).replace('\n', ' ').replace('\t', ' ')
             + (to < text.length() ? "…" : "");

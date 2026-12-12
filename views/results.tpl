@@ -17,7 +17,7 @@
     %include('result', d=res[i], i=i, query=query, config=config, query_string=query_string)
 %end
 %if not res:
-<section class="app-no-results" aria-labelledby="no-results-title"><span class="app-empty-symbol" aria-hidden="true">⌕</span><h2 id="no-results-title">{{'这一页没有更多结果' if nres else '还没有找到匹配的文档'}}</h2><p>{{'试着返回前面的结果页，或重新搜索。' if nres else '试试更短的关键词，检查拼写，或放宽文件夹和日期范围。'}}</p><a class="app-button app-button-secondary" href="{{app_url('/')}}">重新搜索</a></section>
+<section class="app-no-results" aria-labelledby="no-results-title"><span class="app-empty-symbol" aria-hidden="true">⌕</span><h2 id="no-results-title">{{'这一页没有更多结果' if nres else '还没有找到匹配的文档'}}</h2><p>{{'试着返回前面的结果页，或重新搜索。' if nres else '试试更短的关键词，检查拼写，或放宽文件夹和日期范围。'}}</p><a class="app-button app-button-secondary" href="#library-query">修改搜索词</a></section>
 %end
 </div>
 %include('pages', query=query, config=config, nres=nres)

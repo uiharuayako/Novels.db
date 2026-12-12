@@ -354,6 +354,8 @@ def test_import_has_no_fabricated_reading_time_and_preserves_existing(store, use
     store.import_progress(uid, document["id"], {"chunkIndex": 5}, epoch, overwrite=True)
     assert store.list_reading_progress(uid)["items"][0]["progress"] is None
     assert store.list_readings(uid)["items"][0]["progress"] is None
+    store.add_to_shelf(uid, document["id"])
+    assert store.list_bookshelf(uid)["items"][0]["progress"] is None
 
 
 def test_shelf_does_not_create_reading_and_protects_saved_progress(store, users, document):
@@ -533,6 +535,15 @@ def test_saved_progress_paginates_by_update_and_document_id(store, users, docume
     expected = sorted([(document["id"], 0), (other, None)], reverse=True)
     assert [(item["document_id"], item["progress"]) for item in page["items"] + last["items"]] == expected
     assert last["next_cursor"] is None
+    first = store.list_reading_progress(uid, limit=1, without_history=True)
+    second = store.list_reading_progress(uid, limit=1, cursor=first["next_cursor"], without_history=True)
+    assert [item["document_id"] for item in first["items"] + second["items"]] == [newer, other]
+    assert second["next_cursor"] is None
+    with sqlite3.connect(store.path) as connection:
+        connection.execute("UPDATE reading_history SET last_opened_at=? WHERE user_id=?", (time.time() - 181 * DAY, uid))
+    assert {row["document_id"] for row in store.list_reading_progress(uid, without_history=True)["items"]} == {
+        document["id"], newer, other,
+    }
 
 
 def test_online_backup_restore_invalidates_sessions_and_generations(store, users, document, tmp_path):

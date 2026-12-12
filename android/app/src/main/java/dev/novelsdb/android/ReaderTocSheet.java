@@ -67,7 +67,6 @@ final class ReaderTocSheet {
     private int activeTab = TAB_CHAPTERS;
     private boolean reverseChapters;
     private boolean reverseBooks;
-    private int currentOffset;
     private int activeChapterIdx = -1;
     private boolean showing;
     private boolean folderRequested;
@@ -101,7 +100,7 @@ final class ReaderTocSheet {
         sheet.setClickable(true);
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(-1, -1);
         sheetLp.gravity = Gravity.BOTTOM;
-        sheetLp.topMargin = dp(110);
+        sheetLp.topMargin = Math.max(dp(16), context.getResources().getDisplayMetrics().heightPixels / 7);
         root.addView(sheet, sheetLp);
 
         // Drag handle area
@@ -247,11 +246,20 @@ final class ReaderTocSheet {
 
     boolean isShowing() { return showing; }
 
+    void setTopInset(int topPx) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sheet.getLayoutParams();
+        int target = Math.max(Math.max(0, topPx) + dp(16),
+            context.getResources().getDisplayMetrics().heightPixels / 7);
+        if (lp.topMargin != target) {
+            lp.topMargin = target;
+            sheet.setLayoutParams(lp);
+        }
+    }
+
     void show(String bookTitle, List<ReaderText.Row> chapters, String chapterStatus,
               int currentOffset, List<ReaderStyle.Bookmark> bookmarks) {
         this.chapters = chapters == null ? Collections.emptyList() : chapters;
         this.chapterStatus = chapterStatus == null ? "" : chapterStatus;
-        this.currentOffset = currentOffset;
         this.activeChapterIdx = ReaderText.currentChapterIndex(this.chapters, currentOffset);
         this.bookmarks = bookmarks == null ? Collections.emptyList() : bookmarks;
         this.folderRequested = false;
@@ -272,12 +280,23 @@ final class ReaderTocSheet {
             scrim.setAlpha(0f);
             scrim.animate().alpha(1f).setDuration(200).start();
             sheet.post(() -> {
+                if (!showing) return;
                 sheet.setTranslationY(Math.max(dp(400), sheet.getHeight()));
                 sheet.animate().translationY(0f).setDuration(220)
                     .setInterpolator(new DecelerateInterpolator(1.5f)).start();
             });
         }
         scrollToActiveChapter();
+    }
+
+    void updateChapters(List<ReaderText.Row> chapters, String chapterStatus, int currentOffset) {
+        this.chapters = chapters == null ? Collections.emptyList() : chapters;
+        this.chapterStatus = chapterStatus == null ? "" : chapterStatus;
+        this.activeChapterIdx = ReaderText.currentChapterIndex(this.chapters, currentOffset);
+        if (showing && activeTab == TAB_CHAPTERS) {
+            refreshContent();
+            scrollToActiveChapter();
+        }
     }
 
     void setFolderEntries(String status, List<FolderRow> rows) {
@@ -608,7 +627,9 @@ final class ReaderTocSheet {
             if (item.deletable) {
                 holder.remove.setVisibility(View.VISIBLE);
                 holder.remove.setTextColor(style.chromeMuted(ink));
-                holder.remove.setOnClickListener(v -> listener.onDeleteBookmark(bookmarks.get(item.sourceIndex)));
+                ReaderStyle.Bookmark target = item.sourceIndex >= 0 && item.sourceIndex < bookmarks.size()
+                    ? bookmarks.get(item.sourceIndex) : null;
+                holder.remove.setOnClickListener(target == null ? null : v -> listener.onDeleteBookmark(target));
             } else {
                 holder.remove.setVisibility(View.GONE);
                 holder.remove.setOnClickListener(null);

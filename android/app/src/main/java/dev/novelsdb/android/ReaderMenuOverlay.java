@@ -21,7 +21,6 @@ final class ReaderMenuOverlay {
     interface Host {
         void onExitReader();
         void onStepChapter(int direction);
-        void onScrubProgress(float fraction);
         void onCommitProgress(float fraction);
         String previewChapterForFraction(float fraction);
         void onTypographyChanged();
@@ -175,8 +174,6 @@ final class ReaderMenuOverlay {
 
     private boolean menuOpen;
     private int activePanel = PANEL_PROGRESS;
-    private int topInset;
-    private int bottomInset;
     private boolean updatingSeek;
     private long lastSliderDispatchMs;
 
@@ -263,7 +260,6 @@ final class ReaderMenuOverlay {
                 if (!fromUser || updatingSeek) return;
                 float fraction = value / 1000f;
                 showPreviewBubble(fraction);
-                host.onScrubProgress(fraction);
             }
             @Override public void onStartTrackingTouch(SeekBar bar) {
                 showPreviewBubble(bar.getProgress() / 1000f);
@@ -335,7 +331,8 @@ final class ReaderMenuOverlay {
             style.setSystemBrightness(checked);
             host.onBrightnessChanged();
         });
-        brightTogglesRow.addView(sysCol, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        sysCol.setOnClickListener(v -> sysBrightSwitch.performClick());
+        brightTogglesRow.addView(sysCol, new LinearLayout.LayoutParams(0, dp(48), 1f));
 
         LinearLayout eyeCol = new LinearLayout(context);
         eyeCol.setOrientation(LinearLayout.HORIZONTAL);
@@ -352,8 +349,9 @@ final class ReaderMenuOverlay {
             style.setEyeCare(checked);
             host.onAppearanceChanged();
         });
-        brightTogglesRow.addView(eyeCol, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        brightnessPanel.addView(brightTogglesRow, -1, dp(52));
+        eyeCol.setOnClickListener(v -> eyeCareSwitch.performClick());
+        brightTogglesRow.addView(eyeCol, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        brightnessPanel.addView(brightTogglesRow, -1, dp(56));
         subPanelHolder.addView(brightnessPanel, -1, -2);
 
         // --- Sub-panel 2: Settings ---
@@ -672,7 +670,7 @@ final class ReaderMenuOverlay {
             cardCol.addView(cardFrame, dp(72), dp(92));
 
             TextView label = new TextView(context);
-            label.setText(mode == ReaderStyle.FlipMode.SCROLL ? "上下滑动" : mode.label);
+            label.setText(mode.label);
             label.setTextSize(12);
             label.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(-2, -2);
@@ -727,7 +725,6 @@ final class ReaderMenuOverlay {
             syncSpacingSheetValues();
             refreshTheme();
             host.onTextFormatChanged();
-            host.onTypographyChanged();
         });
         spHeader.addView(spacingResetBtn, -2, -2);
         spacingSheet.addView(spHeader, -1, -2);
@@ -761,6 +758,8 @@ final class ReaderMenuOverlay {
             host.onTextFormatChanged();
         });
         autoRow.addView(autoFormatSwitch, -2, -2);
+        autoRow.setMinimumHeight(dp(48));
+        autoRow.setOnClickListener(v -> autoFormatSwitch.performClick());
         spBody.addView(autoRow, -1, -2);
 
         // First-line indent 3-segment selector
@@ -916,6 +915,8 @@ final class ReaderMenuOverlay {
                 }
             });
             row.addView(sw, -2, -2);
+            row.setMinimumHeight(dp(48));
+            row.setOnClickListener(v -> sw.performClick());
             settingRowLabels[i] = lbl;
             settingRowSwitches[i] = sw;
             readerSettingsSheet.addView(row, -1, -2);
@@ -960,11 +961,12 @@ final class ReaderMenuOverlay {
     boolean isReaderSettingsOpen() { return readerSettingsOverlay.getVisibility() == View.VISIBLE; }
 
     void setSystemInsets(int topPx, int bottomPx) {
-        topInset = Math.max(0, topPx);
-        bottomInset = Math.max(0, bottomPx);
+        int topInset = Math.max(0, topPx);
+        int bottomInset = Math.max(0, bottomPx);
         topBar.setPadding(0, topInset, 0, 0);
         bottomChrome.setPadding(0, 0, 0, bottomInset);
 
+        tocSheet.setTopInset(topInset);
         FrameLayout.LayoutParams tocLp = (FrameLayout.LayoutParams) tocSheet.view().getLayoutParams();
         int targetTocBottom = dp(54) + bottomInset;
         if (tocLp.bottomMargin != targetTocBottom) {
@@ -1004,11 +1006,13 @@ final class ReaderMenuOverlay {
         topWrap.setAlpha(0f);
         bottomChrome.setAlpha(0f);
         topWrap.post(() -> {
+            if (!menuOpen) return;
             topWrap.setTranslationY(-Math.max(dp(64), topWrap.getHeight()));
             topWrap.setAlpha(1f);
             topWrap.animate().translationY(0f).setDuration(190).setInterpolator(new DecelerateInterpolator()).start();
         });
         bottomChrome.post(() -> {
+            if (!menuOpen) return;
             bottomChrome.setTranslationY(Math.max(dp(120), bottomChrome.getHeight()));
             bottomChrome.setAlpha(1f);
             bottomChrome.animate().translationY(0f).setDuration(200).setInterpolator(new DecelerateInterpolator()).start();
@@ -1044,6 +1048,14 @@ final class ReaderMenuOverlay {
         flipSheetOverlay.setVisibility(View.GONE);
         spacingSheetOverlay.setVisibility(View.GONE);
         readerSettingsOverlay.setVisibility(View.GONE);
+        moreScrim.animate().cancel();
+        moreSheet.animate().cancel();
+        flipScrim.animate().cancel();
+        flipSheet.animate().cancel();
+        spacingScrim.animate().cancel();
+        spacingSheet.animate().cancel();
+        readerSettingsScrim.animate().cancel();
+        readerSettingsSheet.animate().cancel();
         host.onMenuClosed();
         if (host.isInk()) {
             root.setVisibility(View.GONE);
@@ -1179,9 +1191,10 @@ final class ReaderMenuOverlay {
         boolean brightActive = !tocActive && activePanel == PANEL_BRIGHTNESS;
         boolean setActive = !tocActive && activePanel == PANEL_SETTINGS;
         boolean isNight = style.isNightMode();
+        int chromeBg = style.chromeBg(ink);
         int text = style.chromeText(ink);
 
-        tabIcons[0].setImageDrawable(ReaderIcons.toc(context, text, tocActive));
+        tabIcons[0].setImageDrawable(ReaderIcons.toc(context, text, chromeBg, tocActive));
         tabLabels[0].setTypeface(tocActive ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tabLabels[0].setTextColor(text);
 
@@ -1194,7 +1207,7 @@ final class ReaderMenuOverlay {
         tabLabels[2].setTypeface(Typeface.DEFAULT);
         tabLabels[2].setTextColor(text);
 
-        tabIcons[3].setImageDrawable(ReaderIcons.settings(context, text, setActive));
+        tabIcons[3].setImageDrawable(ReaderIcons.settings(context, text, chromeBg, setActive));
         tabLabels[3].setTypeface(setActive ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         tabLabels[3].setTextColor(text);
     }
@@ -1257,9 +1270,12 @@ final class ReaderMenuOverlay {
         refreshMoreSheetTheme();
         moreSheetOverlay.setVisibility(View.VISIBLE);
         if (!host.isInk()) {
+            moreScrim.animate().cancel();
+            moreSheet.animate().cancel();
             moreScrim.setAlpha(0f);
             moreScrim.animate().alpha(1f).setDuration(180).start();
             moreSheet.post(() -> {
+                if (!isMoreOpen()) return;
                 moreSheet.setTranslationY(Math.max(dp(240), moreSheet.getHeight()));
                 moreSheet.animate().translationY(0f).setDuration(200)
                     .setInterpolator(new DecelerateInterpolator()).start();
@@ -1268,6 +1284,8 @@ final class ReaderMenuOverlay {
     }
 
     private void dismissMoreSheet() {
+        moreScrim.animate().cancel();
+        moreSheet.animate().cancel();
         moreSheetOverlay.setVisibility(View.GONE);
     }
 
@@ -1299,9 +1317,12 @@ final class ReaderMenuOverlay {
         refreshFlipSheetTheme();
         flipSheetOverlay.setVisibility(View.VISIBLE);
         if (!host.isInk()) {
+            flipScrim.animate().cancel();
+            flipSheet.animate().cancel();
             flipScrim.setAlpha(0f);
             flipScrim.animate().alpha(1f).setDuration(180).start();
             flipSheet.post(() -> {
+                if (!isFlipOpen()) return;
                 flipSheet.setTranslationY(Math.max(dp(220), flipSheet.getHeight()));
                 flipSheet.animate().translationY(0f).setDuration(200)
                     .setInterpolator(new DecelerateInterpolator()).start();
@@ -1310,6 +1331,8 @@ final class ReaderMenuOverlay {
     }
 
     private void dismissFlipSheet() {
+        flipScrim.animate().cancel();
+        flipSheet.animate().cancel();
         flipSheetOverlay.setVisibility(View.GONE);
     }
 
@@ -1346,9 +1369,12 @@ final class ReaderMenuOverlay {
         refreshSpacingSheetTheme();
         spacingSheetOverlay.setVisibility(View.VISIBLE);
         if (!host.isInk()) {
+            spacingScrim.animate().cancel();
+            spacingSheet.animate().cancel();
             spacingScrim.setAlpha(0f);
             spacingScrim.animate().alpha(1f).setDuration(180).start();
             spacingSheet.post(() -> {
+                if (!isSpacingOpen()) return;
                 spacingSheet.setTranslationY(Math.max(dp(340), spacingSheet.getHeight()));
                 spacingSheet.animate().translationY(0f).setDuration(200)
                     .setInterpolator(new DecelerateInterpolator()).start();
@@ -1357,6 +1383,8 @@ final class ReaderMenuOverlay {
     }
 
     private void dismissSpacingSheet() {
+        spacingScrim.animate().cancel();
+        spacingSheet.animate().cancel();
         spacingSheetOverlay.setVisibility(View.GONE);
     }
 
@@ -1444,9 +1472,12 @@ final class ReaderMenuOverlay {
         refreshReaderSettingsTheme();
         readerSettingsOverlay.setVisibility(View.VISIBLE);
         if (!host.isInk()) {
+            readerSettingsScrim.animate().cancel();
+            readerSettingsSheet.animate().cancel();
             readerSettingsScrim.setAlpha(0f);
             readerSettingsScrim.animate().alpha(1f).setDuration(180).start();
             readerSettingsSheet.post(() -> {
+                if (!isReaderSettingsOpen()) return;
                 readerSettingsSheet.setTranslationY(Math.max(dp(340), readerSettingsSheet.getHeight()));
                 readerSettingsSheet.animate().translationY(0f).setDuration(200)
                     .setInterpolator(new DecelerateInterpolator()).start();
@@ -1455,6 +1486,8 @@ final class ReaderMenuOverlay {
     }
 
     private void dismissReaderSettingsSheet() {
+        readerSettingsScrim.animate().cancel();
+        readerSettingsSheet.animate().cancel();
         readerSettingsOverlay.setVisibility(View.GONE);
     }
 

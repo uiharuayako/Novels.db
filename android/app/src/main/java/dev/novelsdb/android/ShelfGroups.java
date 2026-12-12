@@ -33,7 +33,7 @@ final class ShelfGroups {
     record Group(String id, String name, String parentId, long createdAt) {}
     record TreeOption(String id, String name, int depth) {}
     record Crumb(String id, String name) {}
-    record PreviewTile(String kind, String title, String subtitle, String format) {}
+    record PreviewTile(String kind, String title, String format) {}
 
     private final File file;
     private final Map<String, Group> groups = new LinkedHashMap<>();
@@ -175,26 +175,23 @@ final class ShelfGroups {
         return false;
     }
 
-    synchronized boolean moveGroup(String groupId, String targetParentId) {
-        String gid = normalizeId(groupId);
-        Group current = gid == null ? null : groups.get(gid);
-        if (current == null) return false;
-        String target = normalizeId(targetParentId);
-        if (target != null && !groups.containsKey(target)) return false;
-        if (gid.equals(target) || (target != null && isDescendant(target, gid))) return false;
-        groups.put(gid, new Group(current.id(), current.name(), target, current.createdAt()));
-        save();
-        return true;
-    }
-
     /**
      * Dissolve a local group without deleting any books: reparent direct child groups
      * and direct book assignments to the dissolved group's parent.
      */
-    synchronized void deleteGroup(String groupId) {
+    synchronized void deleteGroups(Collection<String> groupIds) {
+        if (groupIds == null || groupIds.isEmpty()) return;
+        boolean changed = false;
+        for (String rawId : groupIds) {
+            if (deleteGroupInternal(rawId)) changed = true;
+        }
+        if (changed) save();
+    }
+
+    private boolean deleteGroupInternal(String groupId) {
         String gid = normalizeId(groupId);
         Group removed = gid == null ? null : groups.remove(gid);
-        if (removed == null) return;
+        if (removed == null) return false;
         String replacement = removed.parentId();
         for (Map.Entry<String, Group> entry : new ArrayList<>(groups.entrySet())) {
             Group child = entry.getValue();
@@ -209,7 +206,18 @@ final class ShelfGroups {
             }
         }
         pinned.remove("group:" + gid);
-        save();
+        return true;
+    }
+
+    synchronized void removeItems(Collection<String> itemKeys) {
+        if (itemKeys == null || itemKeys.isEmpty()) return;
+        boolean changed = false;
+        for (String itemKey : itemKeys) {
+            if (itemKey == null || itemKey.isEmpty()) continue;
+            if (assignments.remove(itemKey) != null) changed = true;
+            if (pinned.remove("item:" + itemKey)) changed = true;
+        }
+        if (changed) save();
     }
 
     synchronized void moveBatch(List<String> groupIds, List<String> itemKeys, String targetGroupId) {
@@ -244,16 +252,30 @@ final class ShelfGroups {
 
     synchronized boolean togglePin(String entryKey) {
         if (entryKey == null || entryKey.isEmpty()) return false;
-        boolean nowPinned;
-        if (pinned.contains(entryKey)) {
-            pinned.remove(entryKey);
-            nowPinned = false;
-        } else {
-            pinned.add(entryKey);
-            nowPinned = true;
-        }
+        boolean nowPinned = togglePinInternal(entryKey);
         save();
         return nowPinned;
+    }
+
+    synchronized void togglePinBatch(Collection<String> entryKeys) {
+        if (entryKeys == null || entryKeys.isEmpty()) return;
+        boolean changed = false;
+        for (String entryKey : entryKeys) {
+            if (entryKey != null && !entryKey.isEmpty()) {
+                togglePinInternal(entryKey);
+                changed = true;
+            }
+        }
+        if (changed) save();
+    }
+
+    private boolean togglePinInternal(String entryKey) {
+        if (pinned.contains(entryKey)) {
+            pinned.remove(entryKey);
+            return false;
+        }
+        pinned.add(entryKey);
+        return true;
     }
 
     synchronized boolean isPinned(String entryKey) {
@@ -380,7 +402,7 @@ final class ShelfGroups {
         // Direct subgroups first (as mini folder tiles), then direct items, then descendant items.
         for (Group child : childGroups(gid)) {
             if (tiles.size() >= limit) return tiles;
-            tiles.add(new PreviewTile("group", child.name(), "", "目录"));
+            tiles.add(new PreviewTile("group", child.name(), "目录"));
         }
 
         Map<String, List<String>> byGroup = new HashMap<>();

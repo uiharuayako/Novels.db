@@ -1,7 +1,9 @@
 """Search discovery uses real Recoll results and account-owned saved candidates."""
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import pytest
+from webtest import TestApp
 
 from test_webui_integration import (
     recoll_index, site, book_for, changed_query, client_for, history_rows,
@@ -13,9 +15,9 @@ def candidates(site, user=None):
     return site.store.list_recommendations((user or site.alice)['id'])
 
 
-def card_ids(response, section):
-    return [card['data-document-id'] for card in response.html.select(
-        f'#{section} .app-recommendation-card')]
+def card_ids(response, source):
+    cards = response.html.select(f'#daily-recommendations .app-recommendation-card[data-{source}]')
+    return [card['data-document-id'] for card in sorted(cards, key=lambda c: int(c['data-' + source]))]
 
 
 def form_values(form):
@@ -76,7 +78,7 @@ def test_native_recommendation_forms_keep_mount_and_escape_source(site, prefix):
     destination = post_form(client, '/recommendations/add', values, status=303)
     assert local_url(destination.location) == values['next']
     home = client.get('/')
-    search = home.html.select_one('#search-recommendations')
+    search = home.html.select_one('#today-books [data-search]')
     assert search.select_one('.app-recommendation-source').text == '“' + values['source_query'] + '”'
     assert not search.select('img, script')
     link = search.select_one('h3 a')['href']
@@ -85,7 +87,7 @@ def test_native_recommendation_forms_keep_mount_and_escape_source(site, prefix):
     removal = search.select_one(f'form[action="{prefix}/recommendations/remove"]')
     removed = post_form(client, '/recommendations/remove', form_values(removal), status=303)
     assert urlsplit(removed.location).path == prefix + '/'
-    assert urlsplit(removed.location).fragment == 'search-recommendations'
+    assert urlsplit(removed.location).fragment == 'daily-recommendations'
     assert candidates(site) == []
 
 
@@ -110,22 +112,22 @@ def test_recommendation_handles_csrf_and_removals_are_account_scoped(site):
 def test_daily_draw_is_stable_independent_of_search_and_creates_no_reading(site):
     alice, bob = client_for(site), client_for(site, 'bob')
     first = alice.get('/')
-    daily = card_ids(first, 'daily-recommendations')
+    daily = card_ids(first, 'random')
     assert len(daily) == 5  # All readable indexed files, including extensionless README.
     assert len(set(daily)) == len(daily)
-    assert card_ids(first, 'search-recommendations') == []
-    assert card_ids(alice.get('/'), 'daily-recommendations') == daily
-    assert card_ids(bob.get('/'), 'daily-recommendations') == daily
+    assert card_ids(first, 'search') == []
+    assert card_ids(alice.get('/'), 'random') == daily
+    assert card_ids(bob.get('/'), 'random') == daily
     site.store.save_settings(site.alice['id'], preferences={
         'stem': 1, 'collapsedups': 1, 'maxresults': 1, 'perpage': 1,
     })
-    assert card_ids(alice.get('/'), 'daily-recommendations') == daily
-    assert card_ids(bob.get('/'), 'daily-recommendations') == daily
+    assert card_ids(alice.get('/'), 'random') == daily
+    assert card_ids(bob.get('/'), 'random') == daily
     assert history_rows(site) == [] and history_rows(site, site.bob) == []
 
     alice.get(search_for(alice, 'alphatoken'))
-    assert card_ids(alice.get('/'), 'daily-recommendations') == daily
-    assert card_ids(bob.get('/'), 'search-recommendations') == []
+    assert card_ids(alice.get('/'), 'random') == daily
+    assert card_ids(bob.get('/'), 'search') == []
     assert len(history_rows(site)) == 1
     for user in (site.alice, site.bob):
         assert site.store.list_readings(user['id'])['items'] == []
@@ -135,7 +137,7 @@ def test_daily_draw_is_stable_independent_of_search_and_creates_no_reading(site)
                                       (user['id'],)).fetchone()[0] == 0
 
 
-def test_home_combines_reading_progress_with_recommendations(site):
+def test_home_leaves_reading_progress_and_resume_in_history(site):
     client = client_for(site, prefix='/library')
     book = book_for(client)
     post_json(client, '/api/reader/open', {'handle': book['openHandle']})
@@ -143,14 +145,48 @@ def test_home_combines_reading_progress_with_recommendations(site):
     target = search_for(client, 'betatoken').removeprefix('/library')
     client.get(target)
     home = client.get('/')
-    assert home.html.select_one('.app-reading-progress progress')['value'] == '37.5'
-    assert book['documentId'] in home.html.select_one('.app-continue-card')['href']
-    assert len(card_ids(home, 'search-recommendations')) == 1
-    assert card_ids(home, 'daily-recommendations')
+    assert '继续阅读' not in home.html.get_text()
+    assert not home.html.select('.app-reading-progress, .app-continue-card')
+    assert len(card_ids(home, 'search')) == 1
+    assert card_ids(home, 'random')
     assert {label.get_text() for label in home.html.select('.app-folder-name')} == {site.books.name}
     history = client.get('/history?tab=reading')
+    assert history.html.select_one('.app-reading-progress progress')['value'] == '37.5'
+    assert book['documentId'] in history.html.select_one('.account-actions a')['href']
     assert history.html.select_one('.app-document-meta .app-folder-name').get_text() == site.books.name
     assert 'source_path' not in site.store.list_readings(site.alice['id'])['items'][0]
+
+
+def test_today_merges_sources_without_leaking_personal_data(site):
+    TestApp(site.app).get('/api/today', status=401)
+    alice, bob = client_for(site, prefix='/library'), client_for(site, 'bob')
+    book_id = book_for(alice)['documentId']
+    site.store.add_recommendations(site.alice['id'], [book_id], 'private query')
+    site.store.record_reading_open(book_id, uuid4().hex)
+    assert not card_ids(alice.get('/'), 'leaderboard')
+    site.store.record_reading_open(book_id, uuid4().hex)
+    home = alice.get('/')
+    cards = home.html.select('#today-books .app-recommendation-card')
+    assert len(cards) == len(set(card_ids(home, 'random'))) == 5
+    assert card_ids(home, 'search') == card_ids(home, 'leaderboard') == [book_id]
+    assert home.html.select_one('[data-random][data-search][data-leaderboard]')['data-document-id'] == book_id
+    assert home.html.select_one('a[href^="/library/leaderboard?"]')['href'] == '/library/leaderboard?kind=files&period=week'
+    response = alice.get('/api/today')
+    assert 'no-store' in response.headers['Cache-Control']
+    assert [item['document_id'] for item in response.json['items']] == [card['data-document-id'] for card in cards]
+    assert response.json['date'] == home.html.time['datetime']
+    item = next(item for item in response.json['items'] if item['document_id'] == book_id)
+    assert set(item['sources']) == {'random', 'search', 'leaderboard'}
+    assert item['sources']['leaderboard'] == 1 and item['reads'] == 2
+    assert item['source_query'] == 'private query' and item['on_recommendation']
+    assert item['title'] == 'alpha' and item['format'] == 'txt'
+    public = bob.get('/api/today')
+    for private in ('private query', site.alice['id'], str(site.books), 'recommendation_handle'):
+        assert private not in public.text
+    other = next(item for item in public.json['items'] if item['document_id'] == book_id)
+    assert set(other['sources']) == {'random', 'leaderboard'} and not other['on_recommendation']
+    assert other['reads'] == 2
+    assert not site.store.list_readings(site.bob['id'])['items']
 
 
 def test_home_displays_six_candidates_and_omits_unavailable_or_foreign_scope(site):
@@ -173,13 +209,15 @@ def test_home_displays_six_candidates_and_omits_unavailable_or_foreign_scope(sit
                                               title='Other library candidate', format='txt')
         site.store.add_recommendations(site.alice['id'], documents + [stale['id'], foreign['id']], 'recent query')
         home = client.get('/')
-        drawn = card_ids(home, 'search-recommendations')
+        drawn = card_ids(home, 'search')
         assert len(drawn) == 6 and len(set(drawn)) == 6
         assert set(drawn) <= set(documents)
-        section = home.html.select_one('#search-recommendations')
-        assert section.select_one('.app-section-count').text == '8'
+        section = home.html.select_one('#daily-recommendations')
+        assert client.get('/api/today').json['search_count'] == 8
+        assert section.select_one('.app-section-count').text == '11'
+        assert section.select_one('.app-recommendation-refresh')
         assert 'Missing candidate' not in section.text and 'Other library candidate' not in section.text
-        assert len(card_ids(client.get('/?refresh=recommendations'), 'search-recommendations')) == 6
+        assert len(card_ids(client.get('/?refresh=recommendations'), 'search')) == 6
     finally:
         for path in paths:
             path.unlink()

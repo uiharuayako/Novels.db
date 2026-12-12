@@ -314,6 +314,14 @@ def test_only_saved_positions_outside_recent_history_have_a_separate_entry(store
     assert client.get('/history?tab=reading').html.select_one('li h3').text == 'One'
     store.delete_reading(uid, book['id'])
     saved = client.get('/history?tab=saved')
+    clear_all = next(form for form in saved.forms.values() if form.action.endswith('/history/reading/clear'))
+    assert clear_all['include_progress'].value == '1'
+    assert clear_all['return_tab'].value == 'saved'
+    assert clear_all.submit().location.endswith('/library/history?tab=saved&changed=reading-all')
+    assert not client.get('/history').html.select('.history-saved')
+    assert store.get_progress(uid, book['id']) is None
+    store.import_progress(uid, book['id'], {'chunkIndex': 3}, store.get_settings(uid)['progress_epoch'])
+    saved = client.get('/history?tab=saved')
     clear = next(form for form in saved.forms.values() if form.action.endswith('/history/progress/delete'))
     assert clear.submit().location.endswith('/library/history?tab=saved&changed=progress')
     assert not client.get('/history').html.select('.history-saved')

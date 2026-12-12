@@ -83,7 +83,7 @@ final class ReaderStyle {
     record PaperTheme(String name, int bg, int text, int muted, int highlightBg,
                       int highlightText, int swatch, boolean dark) {}
 
-    record SpacingPreset(float lineMult, float lineExtraDp, float paraDp, int hPadDp, int vPadDp) {}
+    record SpacingPreset(float lineMult, float paraDp, int hPadDp, int vPadDp) {}
 
     record Bookmark(int offset, String chapter, String excerpt, long createdAt) {}
 
@@ -98,10 +98,10 @@ final class ReaderStyle {
     static final int DARK_THEME_INDEX = 4;
 
     static final SpacingPreset[] SPACINGS = {
-        new SpacingPreset(1.22f, 1f, 6f, 16, 8),
-        new SpacingPreset(1.42f, 2f, 12f, 22, 10),
-        new SpacingPreset(1.62f, 3f, 18f, 26, 12),
-        new SpacingPreset(1.85f, 4f, 24f, 30, 14)
+        new SpacingPreset(1.22f, 6f, 16, 8),
+        new SpacingPreset(1.42f, 12f, 22, 10),
+        new SpacingPreset(1.62f, 18f, 26, 12),
+        new SpacingPreset(1.85f, 24f, 30, 14)
     };
 
     static final int MIN_FONT_SIZE = 14;
@@ -193,7 +193,6 @@ final class ReaderStyle {
     boolean isNightMode() { return nightMode; }
     int fontSize() { return fontSize; }
     int spacingIndex() { return spacingIndex; }
-    SpacingPreset spacing() { return SPACINGS[spacingIndex >= 0 ? spacingIndex : 1]; }
     FontChoice fontChoice() { return fontChoice; }
     FlipMode flipMode() { return flipMode; }
     boolean systemBrightness() { return systemBrightness; }

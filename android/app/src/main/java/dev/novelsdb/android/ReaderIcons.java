@@ -139,7 +139,7 @@ final class ReaderIcons {
         };
     }
 
-    static Drawable toc(Context context, int color, boolean filled) {
+    static Drawable toc(Context context, int color, int cutoutColor, boolean filled) {
         return new BaseIcon(context, 22, 22, color) {
             private final RectF rect = new RectF();
             private final Paint cutout = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -154,7 +154,7 @@ final class ReaderIcons {
                 float r = 2.6f * dp;
                 if (filled) {
                     canvas.drawRoundRect(rect, r, r, fill);
-                    cutout.setColor(Color.WHITE);
+                    cutout.setColor(cutoutColor);
                     cutout.setStyle(Paint.Style.STROKE);
                     cutout.setStrokeWidth(1.6f * dp);
                     cutout.setStrokeCap(Paint.Cap.ROUND);
@@ -221,7 +221,7 @@ final class ReaderIcons {
         };
     }
 
-    static Drawable settings(Context context, int color, boolean filled) {
+    static Drawable settings(Context context, int color, int cutoutColor, boolean filled) {
         return new BaseIcon(context, 22, 22, color) {
             private final Path hex = new Path();
             private final Paint hole = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -242,7 +242,7 @@ final class ReaderIcons {
                 hex.close();
                 if (filled) {
                     canvas.drawPath(hex, fill);
-                    hole.setColor(Color.WHITE);
+                    hole.setColor(cutoutColor);
                     hole.setStyle(Paint.Style.STROKE);
                     hole.setStrokeWidth(1.8f * dp);
                     canvas.drawCircle(cx, cy, 2.8f * dp, hole);
@@ -686,8 +686,6 @@ final class ReaderIcons {
             thumbPaint.setColor(thumbColor);
             invalidate();
         }
-
-        boolean isChecked() { return checked; }
 
         void setChecked(boolean value, boolean animate) {
             if (checked == value && (!animate || position == (value ? 1f : 0f))) return;

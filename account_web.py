@@ -680,8 +680,9 @@ def install(app, store, callbacks=None):
             store.list_reading_progress(uid, limit=1, without_history=True)['items'])
         populated = {kind for kind, records, _ in sections if records['items']}
         # A folder can remember the last chapter before a page position is saved.
-        can_clear_reading = tab in ('overview', 'reading', 'progress') and (
-            'reading' in populated or 'progress' in populated or has_saved or store.has_folder_resume(uid))
+        can_clear_reading = tab in ('overview', 'reading', 'progress', 'saved') and (
+            'reading' in populated or 'progress' in populated or 'saved' in populated
+            or has_saved or store.has_folder_resume(uid))
         return render('account_history', tab=tab, sections=sections, populated=populated, has_saved=has_saved,
                       can_clear_reading=can_clear_reading, return_url=return_url)
 
@@ -722,7 +723,7 @@ def install(app, store, callbacks=None):
     def clear_reading():
         clear_all = bottle.request.forms.get('include_progress') == '1'
         store.delete_reading(current_user()['id'], None, clear_progress=clear_all)
-        redirect_history_change('reading-all' if clear_all else 'reading', 'reading', 'progress')
+        redirect_history_change('reading-all' if clear_all else 'reading', 'reading', 'progress', 'saved')
 
     @app.get('/bookshelf')
     @guarded

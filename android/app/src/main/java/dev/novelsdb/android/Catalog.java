@@ -11,8 +11,10 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 final class Catalog {
     record SearchPage(List<Map<String, Object>> items, int page, int pageSize, int total,
@@ -62,6 +64,8 @@ final class Catalog {
         Map<Library.Origin, ShelfBook> books = new HashMap<>();
         URI endpoint = instance.base.resolve("api/bookshelf");
         String cursor = "";
+        Set<String> seen = new HashSet<>();
+        int pages = 0;
         do {
             Uri.Builder url = Uri.parse(endpoint.toString()).buildUpon();
             if (!cursor.isEmpty()) url.appendQueryParameter("cursor", cursor);
@@ -75,7 +79,8 @@ final class Catalog {
                     new ShelfBook(row.getString("title"), row.getString("format"), row.getString("folder_name")));
             }
             cursor = text(data, "next_cursor");
-        } while (!cursor.isEmpty());
+            pages++;
+        } while (!cursor.isEmpty() && pages < 100 && seen.add(cursor));
         return books;
     }
 

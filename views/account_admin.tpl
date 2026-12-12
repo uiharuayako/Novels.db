@@ -50,7 +50,7 @@
           <div class="admin-time">
             <span>{{label}}</span>
             %if timestamp is not None:
-            <time data-utc="{{timestamp}}">{{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(timestamp))}}</time>
+            <time data-utc="{{timestamp}}" datetime="{{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(timestamp))}}">{{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(timestamp))}}</time>
             %else:
             <span class="account-muted" title="最近 180 天内没有成功登录记录">暂无记录</span>
             %end

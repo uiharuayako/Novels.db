@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -12,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -96,6 +98,14 @@ final class ReaderPanel {
         list = new ListView(context);
         list.setDivider(null);
         list.setDividerHeight(0);
+        list.setClipToPadding(false);
+        if (Build.VERSION.SDK_INT >= 30) {
+            list.setOnApplyWindowInsetsListener((view, insets) -> {
+                int bottom = insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.ime()).bottom;
+                view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), view.getPaddingRight(), bottom);
+                return insets;
+            });
+        }
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, index, id) -> {
             if (choose != null) choose.accept(index);

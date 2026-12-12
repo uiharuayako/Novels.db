@@ -137,10 +137,6 @@ final class ReaderStatusBar extends LinearLayout {
         if (!TextUtils.equals(progress.getText(), position)) progress.setText(position);
     }
 
-    void setColors(int background, int foreground) {
-        setColors(background, foreground, false);
-    }
-
     void setColors(int background, int foreground, boolean ink) {
         setBackgroundColor(background);
         footer.setBackgroundColor(background);
@@ -170,15 +166,13 @@ final class ReaderStatusBar extends LinearLayout {
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint boltPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint boltStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF body = new RectF();
         private final RectF fill = new RectF();
         private final RectF cap = new RectF();
         private final Path bolt = new Path();
         private float level = -1f;
         private boolean charging;
-        private int fgColor = 0xFF8E8E8C;
-        private int bgColor = 0xFFF6F5F3;
-        private boolean ink;
 
         BatteryView(Context context) {
             super(context);
@@ -187,15 +181,16 @@ final class ReaderStatusBar extends LinearLayout {
             borderPaint.setStrokeWidth(1.1f * dp);
             fillPaint.setStyle(Paint.Style.FILL);
             boltPaint.setStyle(Paint.Style.FILL);
+            boltStrokePaint.setStyle(Paint.Style.STROKE);
+            boltStrokePaint.setStrokeWidth(1.4f * dp);
+            boltStrokePaint.setStrokeJoin(Paint.Join.ROUND);
         }
 
         void setColor(int fg, int bg, boolean ink) {
-            this.fgColor = fg;
-            this.bgColor = bg;
-            this.ink = ink;
             borderPaint.setColor(fg);
             fillPaint.setColor(fg);
-            boltPaint.setColor(ink ? bg : 0xFF4CAF50);
+            boltPaint.setColor(ink ? fg : 0xFF4CAF50);
+            boltStrokePaint.setColor(ink ? bg : 0);
             invalidate();
         }
 
@@ -240,6 +235,7 @@ final class ReaderStatusBar extends LinearLayout {
                 bolt.lineTo(cx + 2.2f * dp, cy - 0.4f * dp);
                 bolt.lineTo(cx + 0.1f * dp, cy - 0.4f * dp);
                 bolt.close();
+                if (boltStrokePaint.getColor() != 0) canvas.drawPath(bolt, boltStrokePaint);
                 canvas.drawPath(bolt, boltPaint);
             }
         }
