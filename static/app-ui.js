@@ -8,11 +8,12 @@
   const skip = document.querySelector('.app-skip-link');
   if (skip && main) skip.href = '#' + main.id;
   const query = document.getElementById('library-query');
-  const sidebar = document.querySelector('.app-sidebar-disclosure');
-  const sidebarToggle = sidebar?.querySelector('summary');
+  const sidebar = document.querySelector('.app-sidebar-content');
+  const disclosure = sidebar?.querySelector('.app-sidebar-disclosure');
+  const sidebarToggle = disclosure?.querySelector('summary');
   const sidebarOverlay = matchMedia('(max-width: 960px)');
   const closeSidebar = restore => {
-    sidebar.open = false;
+    disclosure.open = false;
     if (restore) sidebarToggle.focus();
   };
   const menuSelectors = '.app-user-menu[open], .app-result-more[open], .app-export[open], .app-search-help[open]';
@@ -23,10 +24,10 @@
   });
   document.addEventListener('click', event => {
     closeMenus(event.target, false);
-    if (sidebar?.open && sidebarOverlay.matches && !sidebar.contains(event.target)) closeSidebar(true);
+    if (disclosure?.open && sidebarOverlay.matches && !sidebar.contains(event.target)) closeSidebar(true);
   });
   document.addEventListener('focusin', event => {
-    if (sidebar?.open && sidebarOverlay.matches && !sidebar.contains(event.target)) {
+    if (disclosure?.open && sidebarOverlay.matches && !sidebar.contains(event.target)) {
       closeMenus(event.target, false);
       closeSidebar(false);
     }
@@ -35,7 +36,7 @@
     if (event.key === 'Escape') {
       const openMenu = document.querySelector(menuSelectors);
       closeMenus(null, true);
-      if (!openMenu && sidebar?.open && !event.defaultPrevented && !event.target.closest('dialog[open]')) {
+      if (!openMenu && disclosure?.open && !event.defaultPrevented && !event.target.closest('dialog[open]')) {
         closeSidebar(sidebar.contains(event.target) || sidebarOverlay.matches);
       }
     }
@@ -66,6 +67,52 @@
     form.setAttribute('aria-busy', 'true');
   });
   window.addEventListener('pageshow', restoreSearch);
+  const filters = document.querySelector('.app-source-filters');
+  if (filters) {
+    const grid = document.getElementById('today-books');
+    const home = grid.dataset.home;
+    const cards = [...grid.children];
+    const empty = document.querySelector('.app-recommendation-empty');
+    const refresh = document.querySelector('.app-recommendation-refresh-form');
+    const messages = {
+      random: '今天暂无随机推荐。',
+      search: '搜索文库或在书目上点击「加入搜索推荐」，就能在这里看到相关书目。',
+      leaderboard: '最近七天还没有上榜的书。',
+    };
+    const select = source => {
+      filters.querySelectorAll('button').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.source === source));
+      });
+      const visible = source === 'all' ? cards : cards.filter(card => card.dataset[source])
+        .sort((a, b) => a.dataset[source] - b.dataset[source]);
+      const fragment = '#' + (source === 'all' ? 'daily' : source) + '-recommendations';
+      for (const card of visible) {
+        const next = card.querySelector('[name=next]');
+        const link = card.querySelector('h3 a');
+        const url = new URL(link.href);
+        if (next) next.value = home + fragment;
+        url.searchParams.set('return_to', source === 'all' ? home : home + fragment);
+        link.href = url.href;
+      }
+      grid.dataset.filter = source;
+      grid.replaceChildren(...visible);
+      empty.hidden = visible.length > 0;
+      empty.textContent = empty.hidden ? '' : messages[source];
+      if (refresh) {
+        refresh.hidden = source !== 'all' && source !== 'search';
+        refresh.action = home + fragment;
+      }
+    };
+    filters.hidden = false;
+    filters.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      select(button.dataset.source);
+      history.replaceState(null, '', '#' + button.id);
+    });
+    const initial = document.getElementById(location.hash.slice(1));
+    if (initial && filters.contains(initial)) select(initial.dataset.source);
+  }
   document.querySelectorAll('form[data-recommendation-form]').forEach(recommendationForm => {
     recommendationForm.addEventListener('submit', async event => {
       const account = window.RecollAccount;

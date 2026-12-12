@@ -131,11 +131,17 @@ def test_bookshelf_remains_usable_without_javascript(shelf_client):
         assert page.get_by_role('link', name='继续阅读').count() == 3
         navigation = page.get_by_role('navigation', name='主要导航')
         toggle = page.get_by_label('站点导航', exact=True)
-        assert not navigation.is_visible()
+        history = navigation.get_by_role('link', name='历史记录')
+        assert history.locator('svg').is_visible()
+        assert not history.locator('span').is_visible()
         toggle.click()
-        assert navigation.get_by_role('link', name='历史记录').get_attribute('href') == PREFIX + '/history'
+        assert history.get_attribute('href') == PREFIX + '/history'
+        assert history.locator('span').is_visible()
         toggle.click()
-        assert not navigation.is_visible()
+        assert not history.locator('span').is_visible()
+        history.press('Enter')
+        page.wait_for_url('**/library/history')
+        assert history.get_attribute('aria-current') == 'page'
         browser.close()
 
 
@@ -152,9 +158,17 @@ def test_sidebar_layout_and_dismissal(shelf_client):
         sidebar = page.locator('.app-sidebar-disclosure')
         navigation = page.get_by_role('navigation', name='主要导航')
         main = page.locator('main')
-        assert not navigation.is_visible()
+        assert navigation.locator('a > svg:visible').count() == 8
+        assert not navigation.locator('a > span:visible').count()
         closed_x = main.bounding_box()['x']
+        account = page.locator('.app-user-menu > summary')
+        account.click()
+        assert page.get_by_role('link', name='账号与阅读偏好').is_visible()
+        page.keyboard.press('Escape')
+        assert account.evaluate('node => document.activeElement === node')
+        assert not sidebar.evaluate('node => node.open')
         toggle.press('Enter')
+        assert navigation.locator('a > span:visible').count() == 8
         assert navigation.locator('[aria-current=page]').text_content() == '我的书架'
         assert main.bounding_box()['x'] > closed_x
         page.locator('.app-user-name').evaluate("node => node.textContent = '我的读书账号名称很长'")
@@ -171,23 +185,21 @@ def test_sidebar_layout_and_dismissal(shelf_client):
             page.screenshot(path=str(screenshots / f'sidebar-{width}.png'))
         mobile_x = main.bounding_box()['x']
         page.mouse.click(370, 200)
-        assert not navigation.is_visible()
+        assert not sidebar.evaluate('node => node.open')
+        assert not navigation.locator('a > span:visible').count()
         assert main.bounding_box()['x'] == mobile_x
         assert toggle.evaluate('node => document.activeElement === node')
         toggle.press('Space')
-        account = page.locator('.app-user-menu > summary')
         account.click()
         assert page.get_by_role('link', name='账号与阅读偏好').is_visible()
         page.keyboard.press('Escape')
         assert not page.get_by_role('link', name='账号与阅读偏好').is_visible()
         assert sidebar.evaluate('node => node.open')
         page.keyboard.press('Escape')
-        assert not navigation.is_visible()
+        assert not sidebar.evaluate('node => node.open')
         assert toggle.evaluate('node => document.activeElement === node')
-        toggle.click()
         navigation.get_by_role('link', name='历史记录').click()
         page.wait_for_url('**/library/history')
-        assert not navigation.is_visible()
-        toggle.click()
+        assert not sidebar.evaluate('node => node.open')
         assert navigation.locator('[aria-current=page]').text_content() == '历史记录'
         browser.close()

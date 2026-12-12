@@ -71,6 +71,27 @@ def live_origin(site):
         worker.join()
 
 
+@pytest.mark.parametrize('width', [1280, 320])
+def test_collapsed_navigation_shortcuts(site, browser, live_origin, width):
+    client = client_for(site, prefix=PREFIX)
+    page = browser.new_page(viewport={'width': width, 'height': 800}, is_mobile=width < 700, has_touch=width < 700)
+    origin = live_origin + PREFIX
+    page.context.add_cookies([dict(name=c.name, value=c.value, url=origin + '/') for c in client.cookiejar])
+    page.goto(origin + '/')
+    nav = page.get_by_role('navigation', name='主要导航')
+    for label, path in [('文件浏览', '/files'), ('排行榜', '/leaderboard'), ('词库速查', '/character-lookup'),
+                        ('我的书架', '/bookshelf'), ('历史记录', '/history'), ('我的分享', '/shares'), ('发现文档', '/')]:
+        link = nav.get_by_role('link', name=label, exact=True)
+        assert not page.locator('.app-sidebar-disclosure').evaluate('node => node.open')
+        playwright_api.expect(link.locator('svg')).to_be_in_viewport()
+        link.click()
+        page.wait_for_url(origin + path)
+        assert link.get_attribute('aria-current') == 'page'
+    app = nav.get_by_role('link', name='手机 App')
+    playwright_api.expect(app.locator('svg')).to_be_in_viewport()
+    assert app.get_attribute('href') == 'https://github.com/uiharuayako/Novels.db/releases'
+
+
 @pytest.mark.parametrize('width', [1280, 390, 320])
 def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder, browser, live_origin, width):
     child = browse_folder / '中文 & <资料>'

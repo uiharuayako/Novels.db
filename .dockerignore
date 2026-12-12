@@ -4,6 +4,8 @@
 !/requirements.txt
 !/static/
 !/static/**
+!/native-shell/assets/*.svg
+!/android/LICENSE
 !/views/
 !/views/**
 !/wordlists/

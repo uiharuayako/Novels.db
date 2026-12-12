@@ -5,8 +5,8 @@
   <input type="hidden" name="csrf" value="{{account_csrf()}}">
   <label class="app-sr-only" for="library-query">搜索文档全文</label>
   <div class="app-search-field">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-    <input id="library-query" type="search" name="query" value="{{query['query']}}" placeholder="搜索书名、作者或正文中的一句话…" autocomplete="off" enterkeyhint="search" autofocus>
+    {{!nav_icons['search']}}
+    <input id="library-query" type="search" name="query" value="{{query['query']}}" placeholder="书名、作者或正文" autocomplete="off" enterkeyhint="search" autofocus>
     <kbd class="app-search-shortcut" title="按 / 聚焦搜索框">/</kbd>
     <details class="app-search-help">
       <summary role="button" aria-label="搜索语法帮助" title="搜索语法帮助" aria-controls="search-syntax-help"><span aria-hidden="true">?</span></summary>
@@ -38,7 +38,6 @@
         </select></label>
         <fieldset class="app-filter-dates"><legend>修改日期 <small>年 / 年-月 / 年-月-日</small></legend><div class="date-range"><label class="app-sr-only" for="search-after">起始日期</label><input id="search-after" name="after" value="{{query['after']}}" placeholder="起始日期" autocomplete="off"><span>至</span><label class="app-sr-only" for="search-before">截止日期</label><input id="search-before" name="before" value="{{query['before']}}" placeholder="截止日期" autocomplete="off"></div></fieldset>
         <label for="search-sort">排序方式<select id="search-sort" name="sort">
-        %sort_labels = {'relevancyrating': '相关程度', 'mtime': '修改时间', 'url': '文件路径', 'filename': '文件名', 'fbytes': '文件大小', 'author': '作者'}
         %for s in sorts:
           <option {{'selected' if query['sort'] == s[0] else ''}} value="{{s[0]}}">{{sort_labels.get(s[0], s[1])}}</option>
         %end
