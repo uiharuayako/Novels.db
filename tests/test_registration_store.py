@@ -80,6 +80,58 @@ def test_optional_activation_retains_code_for_later_reenable(store, admin):
     assert store.register_user("withcode", PASSWORD, CODE, address="with-code")
 
 
+def test_codes_survive_restart_only_successful_required_registrations_count(store, admin):
+    actor = admin["id"]
+    enable(store, admin)
+    limited = "limited fixture"
+    unlimited = "unlimited fixture"
+    store.add_activation_code(actor, limited, 2)
+    store.add_activation_code(actor, unlimited, 0)
+    for code in (CODE, limited, unlimited):
+        with pytest.raises(ConflictError):
+            store.add_activation_code(actor, code, 5)
+    with open(store.path, "rb") as stream:
+        raw = stream.read()
+        assert limited.encode() not in raw and unlimited.encode() not in raw
+    store = Store(store.path)
+    store.configure_registration(actor, True, False)
+    store.register_user("optional", PASSWORD, limited)
+    store.configure_registration(actor, True, True)
+    with pytest.raises(ConflictError):
+        store.register_user("OPTIONAL", PASSWORD, limited)
+    one = store.register_user("first", PASSWORD, limited)
+    store.update_user(actor, one["id"], "delete")
+    for index in range(3):
+        store.register_user("legacy" + str(index), PASSWORD, CODE, address="legacy")
+        store.register_user("unlimited" + str(index), PASSWORD, unlimited, address="unlimited")
+    codes = {item["code"]: item for item in Store(store.path).list_activation_codes(actor)}
+    assert codes[limited]["used_count"] == 1
+    assert codes[unlimited]["used_count"] == 3 and codes[unlimited]["max_accounts"] == 0
+    assert codes[None]["max_accounts"] == 0
+    store.register_user("second", PASSWORD, limited)
+    with pytest.raises(RegistrationError):
+        store.register_user("third", PASSWORD, limited)
+    assert {item["code"] for item in store.list_activation_codes(actor)} == {None, unlimited}
+
+
+def test_concurrent_registration_claims_last_slot_once(store, admin):
+    store.add_activation_code(admin["id"], CODE, 1)
+    store.configure_registration(admin["id"], True, True)
+
+    def attempt(index):
+        try:
+            return Store(store.path).register_user("reader" + str(index), PASSWORD, CODE, address=str(index))["role"]
+        except RegistrationError as error:
+            return str(error)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+        results = list(executor.map(attempt, range(6)))
+    assert results.count("member") == 1
+    assert results.count("Activation code is invalid") == 5
+    assert len(store.list_users()) == 2
+    assert store.list_activation_codes(admin["id"]) == []
+
+
 def test_new_install_may_enable_registration_without_activation_code(store, admin):
     with pytest.raises(ValidationError, match="activation code"):
         store.configure_registration(admin["id"], True, True)
@@ -116,6 +168,12 @@ def test_only_active_admin_can_change_registration(store, admin):
     for actor in (None, "nonexistent", member["id"], disabled["id"]):
         with pytest.raises(AuthenticationError):
             store.configure_registration(actor, True, True, CODE)
+        with pytest.raises(AuthenticationError):
+            store.add_activation_code(actor, CODE, 0)
+        with pytest.raises(AuthenticationError):
+            store.list_activation_codes(actor)
+        with pytest.raises(AuthenticationError):
+            store.disable_activation_code(actor, "invalid")
     assert not os.path.exists(store.registration_path)
 
 
@@ -200,9 +258,14 @@ def test_concurrent_registration_attempts_share_address_budget(store, admin, mon
     assert sorted(results) == ["created"] * 5 + ["throttled"] * 3
 
 
-@pytest.mark.parametrize("change", ["close", "rotate", "require"])
+@pytest.mark.parametrize("change", ["close", "rotate", "require", "disable"])
 def test_configuration_is_rechecked_after_password_hashing(store, admin, monkeypatch, change):
-    enable(store, admin, required=change != "require")
+    if change == "disable":
+        store.add_activation_code(admin["id"], CODE, 1)
+        code_id = store.list_activation_codes(admin["id"])[0]["id"]
+        store.configure_registration(admin["id"], True, True)
+    else:
+        enable(store, admin, required=change != "require")
     original = accounts.PASSWORDS
 
     class RacingHasher:
@@ -213,6 +276,8 @@ def test_configuration_is_rechecked_after_password_hashing(store, admin, monkeyp
                     store.configure_registration(admin["id"], False, True)
                 elif change == "rotate":
                     store.configure_registration(admin["id"], True, True, "rotated fixture code")
+                elif change == "disable":
+                    store.disable_activation_code(admin["id"], code_id)
                 else:
                     store.configure_registration(admin["id"], True, True)
             return encoded

@@ -7,6 +7,7 @@ import base64
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
 SCHEMA_VERSION = 1
 DAY = 86400
@@ -186,7 +188,16 @@ RECOMMENDATION_SCHEMA = (
 LOGIN_HISTORY_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS login_history(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at REAL NOT NULL, address TEXT NOT NULL, device_label TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS login_history_user ON login_history(user_id,created_at DESC,id DESC)",
+    "CREATE INDEX IF NOT EXISTS users_created ON users(created_at DESC,id DESC)",
 )
+
+ACTIVATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS activation_codes(
+    id TEXT PRIMARY KEY, code_key BLOB NOT NULL UNIQUE, encrypted_code BLOB NOT NULL,
+    max_accounts INTEGER NOT NULL CHECK(max_accounts>=0), used_count INTEGER NOT NULL DEFAULT 0
+)
+"""
+CODE_AVAILABLE = "(max_accounts=0 OR used_count<max_accounts)"
 
 
 READING_OPEN_SCHEMA = (
@@ -204,6 +215,7 @@ class Store:
         self._shares_initialized = False
         self._recommendations_initialized = False
         self._login_history_initialized = False
+        self._activation_codes_initialized = False
         self._reading_opens_initialized = False
 
     @contextlib.contextmanager
@@ -339,15 +351,25 @@ class Store:
             raise SetupRequired("Registration configuration is invalid") from exc
         return {key: config[key] for key in ("enabled", "activation_required", "activation_code_hash")}
 
+    def _ensure_activation_codes(self):
+        if not self._activation_codes_initialized:
+            with self._connection(write=True) as connection:
+                connection.execute(ACTIVATION_SCHEMA)
+            self._activation_codes_initialized = True
+
     @staticmethod
-    def _registration_public(config):
+    def _registration_public(config, connection):
+        has_code = bool(config["activation_code_hash"]) or bool(connection.execute(
+            "SELECT 1 FROM activation_codes WHERE " + CODE_AVAILABLE + " LIMIT 1").fetchone())
         return {"enabled": config["enabled"], "activation_required": config["activation_required"],
-                "activation_code_set": bool(config["activation_code_hash"])}
+                "activation_code_set": has_code}
 
     def registration_settings(self):
         # Atomic replacement lets readers observe a whole old or new configuration.
         # A missing private sidecar always closes public registration.
-        return self._registration_public(self._registration_config())
+        self._ensure_activation_codes()
+        with self._connection() as connection:
+            return self._registration_public(self._registration_config(), connection)
 
     @contextlib.contextmanager
     def _registration_lock(self):
@@ -385,6 +407,74 @@ class Store:
         if not actor or actor["role"] != "admin":
             raise AuthenticationError("Administrator access required")
 
+    def _code_cipher(self):
+        key = hmac.digest(self.secret(), b"activation-code-encryption", "sha256")
+        return Fernet(base64.urlsafe_b64encode(key))
+
+    def _code_key(self, code):
+        return hmac.digest(self.secret(), b"activation-code-lookup:" + code.encode(), "sha256")
+
+    @staticmethod
+    def _legacy_code_id(config):
+        # A stale form must not deactivate a replacement code.
+        encoded = config["activation_code_hash"]
+        return hashlib.sha256(encoded.encode()).hexdigest() if encoded else None
+
+    @staticmethod
+    def _matches_legacy_code(config, code):
+        encoded = config["activation_code_hash"]
+        try:
+            return bool(encoded) and PASSWORDS.verify(encoded, code)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            return False
+
+    def list_activation_codes(self, actor_id):
+        self._ensure_activation_codes()
+        with self._connection() as connection:
+            self._require_registration_admin(connection, actor_id)
+            rows = connection.execute(
+                "SELECT id,encrypted_code,max_accounts,used_count FROM activation_codes WHERE "
+                + CODE_AVAILABLE + " ORDER BY rowid DESC").fetchall()
+        cipher = self._code_cipher()
+        try:
+            codes = [dict(id=row["id"], code=cipher.decrypt(row["encrypted_code"]).decode(),
+                          max_accounts=row["max_accounts"], used_count=row["used_count"]) for row in rows]
+        except InvalidToken as exc:
+            raise SetupRequired("Activation codes cannot be decrypted with this signing secret") from exc
+        legacy = self._legacy_code_id(self._registration_config())
+        if legacy:
+            codes.append(dict(id=legacy, code=None, max_accounts=0, used_count=None))
+        return codes
+
+    def add_activation_code(self, actor_id, code, max_accounts=0):
+        if not isinstance(code, str) or not code.strip() or len(code) > 128:
+            raise ValidationError("激活码不能为空，长度不能超过 128 个字符。")
+        _integer(max_accounts)
+        self._ensure_activation_codes()
+        with self._registration_lock():
+            matches_legacy = self._matches_legacy_code(self._registration_config(), code)
+            with self._connection(write=True) as connection:
+                self._require_registration_admin(connection, actor_id)
+                if matches_legacy:
+                    raise ConflictError("该激活码已存在。")
+                result = connection.execute(
+                    "INSERT INTO activation_codes(id,code_key,encrypted_code,max_accounts) VALUES(?,?,?,?) "
+                    "ON CONFLICT(code_key) DO NOTHING",
+                    (_id(), self._code_key(code), self._code_cipher().encrypt(code.encode()), max_accounts))
+                if not result.rowcount:
+                    raise ConflictError("该激活码已存在或已用完，请换一个激活码。")
+
+    def disable_activation_code(self, actor_id, code_id):
+        self._ensure_activation_codes()
+        with self._registration_lock(), self._connection(write=True) as connection:
+            self._require_registration_admin(connection, actor_id)
+            config = self._registration_config()
+            if code_id and code_id == self._legacy_code_id(config):
+                config["activation_code_hash"] = ""
+                self._save_registration_config(config)
+            elif not connection.execute("DELETE FROM activation_codes WHERE id=?", (code_id,)).rowcount:
+                raise NotFound("Activation code not found")
+
     def configure_registration(self, actor_id, enabled, activation_required, activation_code=""):
         if type(enabled) is not bool or type(activation_required) is not bool:
             raise ValidationError("Registration switches must be booleans")
@@ -394,17 +484,22 @@ class Store:
             self._require_registration_admin(connection, actor_id)
         # Hashing does not keep a database transaction or the configuration lock open.
         encoded = PASSWORDS.hash(activation_code) if activation_code else None
+        self._ensure_activation_codes()
         with self._registration_lock():
             with self._connection(write=True) as connection:
                 self._require_registration_admin(connection, actor_id)
                 config = self._registration_config()
                 if encoded is not None:
+                    if connection.execute("SELECT 1 FROM activation_codes WHERE code_key=?",
+                                          (self._code_key(activation_code),)).fetchone():
+                        raise ConflictError("该激活码已存在或已用完，请换一个激活码。")
                     config["activation_code_hash"] = encoded
                 config.update(enabled=enabled, activation_required=activation_required)
-                if enabled and activation_required and not config["activation_code_hash"]:
+                settings = self._registration_public(config, connection)
+                if enabled and activation_required and not settings["activation_code_set"]:
                     raise ValidationError("Set an activation code before requiring it for registration")
                 self._save_registration_config(config)
-        return self._registration_public(config)
+        return settings
 
     def _registration_attempt(self, address):
         # Separate namespace: successful registrations also consume the address budget.
@@ -421,19 +516,20 @@ class Store:
             connection.execute("INSERT OR REPLACE INTO login_throttle VALUES(?,?,?,?,?)",
                                (key, start, count, now + delay, now + 900))
 
-    @staticmethod
-    def _verify_registration_code(config, activation_code):
+    def _verify_registration_code(self, config, activation_code):
         if not config["enabled"]:
             raise RegistrationClosed("Registration is closed")
-        encoded = config["activation_code_hash"]
-        if config["activation_required"]:
-            try:
-                valid = bool(encoded) and PASSWORDS.verify(encoded, activation_code)
-            except (VerifyMismatchError, VerificationError, InvalidHashError):
-                valid = False
-            if not valid:
-                raise RegistrationError("Activation code is invalid")
-        return encoded if config["activation_required"] else None
+        if not config["activation_required"]:
+            return None
+        self._ensure_activation_codes()
+        with self._connection() as connection:
+            row = connection.execute("SELECT id FROM activation_codes WHERE code_key=? AND " + CODE_AVAILABLE,
+                                     (self._code_key(activation_code),)).fetchone()
+        if row:
+            return row["id"]
+        if self._matches_legacy_code(config, activation_code):
+            return self._legacy_code_id(config)
+        raise RegistrationError("Activation code is invalid")
 
     def register_user(self, username, password, activation_code="", address=""):
         self._registration_attempt(address)
@@ -441,31 +537,60 @@ class Store:
         password = _password(password, minimum=10)
         if not isinstance(activation_code, str) or len(activation_code) > 128:
             raise ValidationError("Activation code must contain at most 128 characters")
-        verified_hash = self._verify_registration_code(self._registration_config(), activation_code)
+        code_id = self._verify_registration_code(self._registration_config(), activation_code)
         password_hash = PASSWORDS.hash(password)
         identifier, now = _id(), time.time()
-        while True:
-            with self._registration_lock():
-                config = self._registration_config()
-                if not config["enabled"]:
-                    raise RegistrationClosed("Registration is closed")
-                # An administrator may have rotated the code while hashing. Release
-                # the lock to verify the current code, then check it again before insert.
-                if not config["activation_required"] or (config["activation_code_hash"] and config["activation_code_hash"] == verified_hash):
-                    try:
-                        with self._connection(write=True) as connection:
-                            connection.execute("INSERT INTO users VALUES (?,?,?,?,'member','active',0,1,?,?)",
-                                               (identifier, username, "", password_hash, now, now))
-                            connection.execute("INSERT INTO user_settings(user_id,updated_at) VALUES (?,?)", (identifier, now))
-                            row = connection.execute("SELECT * FROM users WHERE id=?", (identifier,)).fetchone()
-                    except sqlite3.IntegrityError as exc:
-                        raise ConflictError("Username is already in use") from exc
-                    return self._user(row)
-            verified_hash = self._verify_registration_code(config, activation_code)
+        with self._registration_lock():
+            config = self._registration_config()
+            if not config["enabled"]:
+                raise RegistrationClosed("Registration is closed")
+            try:
+                with self._connection(write=True) as connection:
+                    # A code can be disabled or reach its limit while the password is hashed.
+                    # Claim its slot in the same transaction as the account and settings.
+                    if config["activation_required"]:
+                        if not code_id:
+                            raise RegistrationError("Activation code is invalid")
+                        if code_id != self._legacy_code_id(config):
+                            claimed = connection.execute(
+                                "UPDATE activation_codes SET used_count=used_count+1 WHERE id=? AND " + CODE_AVAILABLE,
+                                (code_id,))
+                            if not claimed.rowcount:
+                                raise RegistrationError("Activation code is invalid")
+                    connection.execute("INSERT INTO users VALUES (?,?,?,?,'member','active',0,1,?,?)",
+                                       (identifier, username, "", password_hash, now, now))
+                    connection.execute("INSERT INTO user_settings(user_id,updated_at) VALUES (?,?)", (identifier, now))
+                    row = connection.execute("SELECT * FROM users WHERE id=?", (identifier,)).fetchone()
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("Username is already in use") from exc
+        return self._user(row)
 
     def list_users(self):
         with self._connection() as connection:
             return [self._user(row) for row in connection.execute("SELECT * FROM users ORDER BY username_normalized")]
+
+    def get_user(self, user_id):
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            if not row:
+                raise NotFound("Account not found")
+            return self._user(row)
+
+    def user_page(self, page=1):
+        self._ensure_login_history()
+        size = 10
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            total = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            pages = max(1, (total + size - 1) // size)
+            page = min(max(page, 1), pages)
+            rows = connection.execute("""
+                SELECT u.*, (SELECT MAX(created_at) FROM login_history
+                             WHERE user_id=u.id AND created_at>?) AS last_login_at
+                FROM users u ORDER BY u.created_at DESC,u.id DESC LIMIT ? OFFSET ?
+            """, (time.time() - 180 * DAY, size, (page - 1) * size))
+            items = [dict(self._user(row), last_login_at=row["last_login_at"]) for row in rows]
+        return dict(items=items, page=page, pages=pages, total=total)
 
     def update_user(self, actor_id, target_id, action, **values):
         action = {"set-role": "role", "reset_password": "reset-password", "set_role": "role"}.get(action, action)
@@ -1104,10 +1229,11 @@ class Store:
         limit, after = self._page(limit, cursor)
         where = " AND (r.last_opened_at<? OR (r.last_opened_at=? AND r.id<?))" if after else ""
         now = time.time()
-        arguments = (now - 365 * DAY, user_id, now - 180 * DAY) + ((after[0], after[0], after[1]) if after else ()) + (limit + 1,)
+        arguments = (user_id, now - 365 * DAY, user_id, now - 180 * DAY) + ((after[0], after[0], after[1]) if after else ()) + (limit + 1,)
         with self._connection() as connection:
             rows = connection.execute("""
                 SELECT r.*,d.title,d.format,d.source_path,d.content_version,p.revision,
+                       r.document_id IN (SELECT last_document_id FROM folder_resume WHERE user_id=?) AS has_folder_resume,
                        CASE WHEN p.origin!='import' THEN p.progress END AS progress
                 FROM reading_history r JOIN document_refs d ON d.id=r.document_id
                 LEFT JOIN reading_progress p ON p.user_id=r.user_id AND p.document_id=r.document_id
@@ -1116,10 +1242,20 @@ class Store:
                 " ORDER BY r.last_opened_at DESC,r.id DESC LIMIT ?", arguments).fetchall()
         return self._paged(rows, limit, "last_opened_at", _document_summary)
 
-    def list_reading_progress(self, user_id, limit=20, cursor=None):
+    def list_reading_progress(self, user_id, limit=20, cursor=None, *, without_history=False):
         limit, after = self._page(limit, cursor)
-        where = " AND (p.updated_at<? OR (p.updated_at=? AND p.document_id<?))" if after else ""
-        arguments = (user_id, time.time() - 365 * DAY) + ((after[0], after[0], after[1]) if after else ()) + (limit + 1,)
+        now = time.time()
+        where = ""
+        arguments = [user_id, now - 365 * DAY]
+        if without_history:
+            # Exclude the entire visible history, including books on later pages.
+            where += """ AND NOT EXISTS (SELECT 1 FROM reading_history r
+                         WHERE r.user_id=p.user_id AND r.document_id=p.document_id AND r.last_opened_at>?)"""
+            arguments.append(now - 180 * DAY)
+        if after:
+            where += " AND (p.updated_at<? OR (p.updated_at=? AND p.document_id<?))"
+            arguments.extend((after[0], after[0], after[1]))
+        arguments.append(limit + 1)
         with self._connection() as connection:
             rows = connection.execute("""
                 SELECT p.document_id AS id,p.document_id,p.updated_at,p.revision,d.title,d.format,d.source_path,
@@ -1161,6 +1297,10 @@ class Store:
             row = connection.execute("SELECT * FROM folder_resume WHERE user_id=? AND folder_key=? AND (updated_at>? OR " + _shelf_protects_folder("folder_resume") + ")", (user_id, folder_key, time.time() - 365 * DAY)).fetchone()
             return dict(row) if row else None
 
+    def has_folder_resume(self, user_id):
+        with self._connection() as connection:
+            return connection.execute("SELECT 1 FROM folder_resume WHERE user_id=? LIMIT 1", (user_id,)).fetchone() is not None
+
     def add_to_shelf(self, user_id, document_id):
         now = time.time()
         with self._connection(write=True) as connection:
@@ -1190,7 +1330,7 @@ class Store:
             rows = connection.execute("""
                 SELECT b.document_id AS id,b.*,d.title,d.format,d.source_path,d.content_version,
                        resumed.id AS resume_document_id,resumed.title AS resume_title,
-                       p.progress,p.revision,p.position_json,
+                       CASE WHEN p.origin!='import' THEN p.progress END AS progress,p.revision,p.position_json,
                        CASE WHEN d.format='folder' THEN COALESCE(r.last_opened_at,f.updated_at)
                             ELSE r.last_opened_at END AS last_opened_at
                 FROM bookshelf b JOIN document_refs d ON d.id=b.document_id
@@ -1306,6 +1446,7 @@ class Store:
                 self._shares_initialized = False
                 self._recommendations_initialized = False
                 self._login_history_initialized = False
+                self._activation_codes_initialized = False
                 self._reading_opens_initialized = False
             except sqlite3.DatabaseError as exc:
                 raise ValidationError("Backup is not a valid application database") from exc

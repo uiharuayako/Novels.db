@@ -144,13 +144,71 @@ def test_admin_registration_controls_require_admin_and_csrf(registration, users)
     page = admin.get('/admin/users')
     form = next(form for form in page.forms.values()
                 if urlsplit(form.action).path == '/admin/registration')
-    assert {'csrf', 'enabled', 'activation_required', 'activation_code'} <= set(form.fields)
-    assert form['activation_code'].value == ''
+    assert {'csrf', 'enabled', 'activation_required'} <= set(form.fields)
+    add_form = next(form for form in page.forms.values()
+                    if urlsplit(form.action).path == '/admin/registration/codes')
+    assert {'csrf', 'activation_code', 'max_accounts'} <= set(add_form.fields)
+    assert add_form['activation_code'].value == '' and add_form['max_accounts'].value == '0'
+    disable = page.html.select_one('.admin-codes form')['action']
+    for action in (add_form.action, disable):
+        anonymous.post(action, status=401)
+        member.post(action, {'csrf': csrf(member)}, status=403)
+        admin.post(action, status=403)
     assert ACTIVATION_CODE not in page.text
     assert ACTIVATION_CODE not in admin.get('/api/account').text
     settings = registration.registration_settings()
     assert settings['enabled'] and settings['activation_required'] and settings['activation_code_set']
     assert ACTIVATION_CODE not in repr(settings)
+
+
+def test_admin_adds_and_disables_independent_codes(registration):
+    admin = make_app(registration)
+    login(admin, 'admin')
+    page = admin.get('/admin/users')
+    assert '旧版激活码' in page.text and '无上限' in page.text
+    old_disable = page.html.select_one('.admin-codes form')['action']
+    add = next(form for form in page.forms.values() if 'max_accounts' in form.fields)
+    code = '新书会<&>'
+    add['activation_code'], add['max_accounts'] = code, '2'
+    response = add.submit(status=302)
+    assert code not in response.location
+    page = response.follow()
+    assert page.html.select_one('.admin-codes code').get_text() == code
+    assert len(page.html.select('.admin-codes li')) == 2
+    assert code not in repr(admin.get('/api/account').json)
+    client = make_app(registration)
+    assert code not in client.get('/register').html.get_text()
+    register(client, username='first-reader', code=code)
+    register(client, username='old-reader')
+    page = admin.get('/admin/users')
+    assert '已激活 1 个账号' in page.text and '上限 2 个' in page.text
+    disable = page.html.select_one('.admin-codes form')['action']
+    admin.post(old_disable, {'csrf': csrf(admin)}).follow()
+    register(client, username='expired-reader', status=400)
+    assert '旧版激活码' not in admin.get('/admin/users').text
+    admin.post(disable, {'csrf': csrf(admin)}).follow()
+    assert not admin.get('/admin/users').html.select('.admin-codes li')
+    register(client, username='disabled-reader', code=code, status=400)
+    register(client, username='no-code-reader', code=None, status=400)
+    assert login(client, 'first-reader').status_int == 302
+
+
+def test_admin_creates_first_code_and_enables_registration(store, users):
+    admin = make_app(store)
+    login(admin, 'admin')
+    action = '/admin/registration/codes'
+    for limit in ('', '-1', '0.5', 'no', '9' * 30):
+        admin.post(action, {'csrf': csrf(admin), 'activation_code': ACTIVATION_CODE,
+                            'max_accounts': limit}, status=400)
+    assert not store.registration_settings()['activation_code_set']
+    admin.post(action, {'csrf': csrf(admin), 'activation_code': ACTIVATION_CODE, 'max_accounts': '1'})
+    assert not store.registration_settings()['enabled']
+    save_registration(admin)
+    client = make_app(store)
+    register(client)
+    register(client, username='over-limit', status=400)
+    assert not admin.get('/admin/users').html.select('.admin-codes li')
+    assert not store.registration_settings()['activation_code_set']
 
 
 def test_admin_can_rotate_code_and_blank_input_preserves_it(registration):

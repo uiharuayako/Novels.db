@@ -1,14 +1,13 @@
 %include('header', title=' / 活动记录')
 <main id="main-content" tabindex="-1" class="account-page">
   %if admin_view:
-  <p><a href="{{app_url('/admin/users')}}">← 返回账号管理</a></p>
+  <p><a href="{{users_url}}">← 返回账号管理</a></p>
   <h1>{{target.get('display_name') or target['username']}} 的活动记录</h1>
   <p class="account-muted">@{{target['username']}} · 搜索和阅读记录遵循用户的记录开关及删除操作。</p>
-  %base = '/admin/users/' + target['id'] + '/activity'
   <nav class="account-tabs" aria-label="活动分类">
-    <a href="{{app_url(base + '?tab=reading')}}" aria-current="{{'page' if kind == 'reading' else 'false'}}">最近阅读</a>
-    <a href="{{app_url(base + '?tab=search')}}" aria-current="{{'page' if kind == 'search' else 'false'}}">搜索历史</a>
-    <a href="{{app_url(base + '?tab=login')}}" aria-current="{{'page' if kind == 'login' else 'false'}}">登录记录</a>
+    <a href="{{activity_url('reading')}}" aria-current="{{'page' if kind == 'reading' else 'false'}}">最近阅读</a>
+    <a href="{{activity_url('search')}}" aria-current="{{'page' if kind == 'search' else 'false'}}">搜索历史</a>
+    <a href="{{activity_url('login')}}" aria-current="{{'page' if kind == 'login' else 'false'}}">登录记录</a>
   </nav>
   %else:
   <p><a href="{{app_url('/account')}}">← 返回个人账号</a></p>

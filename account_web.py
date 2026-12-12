@@ -9,6 +9,7 @@ import hmac
 import ipaddress
 import json
 import os
+from pathlib import Path
 import secrets
 import sqlite3
 import time
@@ -23,6 +24,10 @@ SESSION_COOKIE = 'recoll_session'
 LOGIN_CSRF_COOKIE = 'recoll_login_csrf'
 REGISTER_CSRF_COOKIE = 'recoll_register_csrf'
 FLAGS = ('search_history_enabled', 'reading_history_enabled', 'progress_sync_enabled')
+
+# Inline the same SVGs that Native Shell bundles, without extra HTTP requests.
+NAV_ICONS = {icon.stem: icon.read_text(encoding='utf-8').strip()
+             for icon in (Path(__file__).parent / 'native-shell' / 'assets').glob('*.svg')}
 
 
 def current_user():
@@ -45,6 +50,20 @@ def app_url(path=''):
     """An application-local URL, including a WSGI SCRIPT_NAME mount."""
     prefix = bottle.request.environ.get('SCRIPT_NAME', '').rstrip('/')
     return prefix + '/' + path.lstrip('/')
+
+
+def _list_url(path, cursor=None, **params):
+    if cursor:
+        params['cursor'] = cursor
+    return app_url(path) + ('?' + urlencode(params) if params else '')
+
+
+def _progress_percent(value):
+    return '<1%' if 0 < value <= 0.5 else f'{round(value)}%'
+
+
+SORT_LABELS = {'relevancyrating': '相关程度', 'mtime': '修改时间', 'url': '文件路径',
+               'filename': '文件名', 'fbytes': '文件大小', 'author': '作者'}
 
 
 def _b64(value):
@@ -242,6 +261,8 @@ def install(app, store, callbacks=None):
         raise ValueError('RECOLL_WEBUI_PROXY_SCHEME must be http or https')
     for name, helper in {'account_user': current_user, 'account_csrf': csrf_token,
                          'account_settings': current_settings, 'app_url': app_url,
+                         'nav_icons': NAV_ICONS,
+                         'progress_percent': _progress_percent, 'sort_labels': SORT_LABELS,
                          'account_context': account_context, 'account_bootstrap_json': account_context}.items():
         bottle.BaseTemplate.defaults[name] = helper
 
@@ -423,7 +444,7 @@ def install(app, store, callbacks=None):
             if name == 'RegistrationThrottled':
                 bottle.response.status = 429
                 return register_page('注册尝试过于频繁，请稍后重试。', target, username)
-            messages = {'RegistrationError': (400, '激活码不正确，请联系管理员获取有效激活码。'),
+            messages = {'RegistrationError': (400, '激活码无效或名额已用完，请联系管理员获取有效激活码。'),
                         'ValidationError': (400, '用户名需为 3–32 位英文字母、数字或 . _ -，密码需为 10–128 个字符。'),
                         'ConflictError': (409, '用户名已被使用，请换一个用户名。')}
             if name not in messages:
@@ -515,13 +536,18 @@ def install(app, store, callbacks=None):
             _fail(403, 'forbidden', '需要管理员权限。')
         return current_user()['id']
 
+    def admin_page_params():
+        page = bottle.request.query.get('page', 1, type=int)
+        return {'page': page} if page > 1 else {}
+
     @app.get('/admin/users')
     @guarded
     def admin():
-        admin_user()
-        return render('account_admin', users=store.list_users(), saved=bottle.request.query.get('saved') == '1',
-                      registration=store.registration_settings(),
-                      registration_saved=bottle.request.query.get('registration_saved') == '1')
+        actor = admin_user()
+        query = bottle.request.query
+        return render('account_admin', users=store.user_page(**admin_page_params()), saved=query.get('saved') == '1',
+                      registration=store.registration_settings(), codes=store.list_activation_codes(actor),
+                      registration_saved=query.get('registration_saved') == '1', code_change=query.get('code'))
 
     if 'index_refresh' in callbacks:
         from index_refresh import RefreshUnavailable
@@ -561,27 +587,49 @@ def install(app, store, callbacks=None):
     @guarded
     def admin_activity(target_id):
         admin_user()
-        target = next((user for user in store.list_users() if user['id'] == target_id), None)
-        if not target:
-            _fail(404, 'not_found', '账号不存在。')
+        target = store.get_user(target_id)
         kind = bottle.request.query.get('tab', 'reading')
         if kind not in ('reading', 'search', 'login'):
             kind = 'reading'
         cursor = bottle.request.query.get('cursor') or None
         records = {'reading': store.list_readings, 'search': store.list_searches, 'login': store.list_logins}[kind](target_id, cursor=cursor)
-        base = '/admin/users/' + target_id + '/activity'
+
+        def activity_url(tab, cursor=None):
+            return _list_url('/admin/users/' + target_id + '/activity', cursor, tab=tab, **admin_page_params())
+
         return render('account_activity', target=target, kind=kind, records=records, admin_view=True,
-                      next_url=app_url(base + '?') + urlencode({'tab': kind, 'cursor': records['next_cursor']}) if records.get('next_cursor') else '')
+                      users_url=_list_url('/admin/users', **admin_page_params()), activity_url=activity_url,
+                      next_url=activity_url(kind, records['next_cursor']) if records.get('next_cursor') else '')
 
     @app.post('/admin/registration')
     @guarded
     def registration_settings_submit():
         actor = admin_user()
         values = bottle.request.forms
-        store.configure_registration(actor, enabled=values.get('enabled') == '1',
-                                     activation_required=values.get('activation_required') == '1',
-                                     activation_code=values.getunicode('activation_code', ''))
-        bottle.redirect(app_url('/admin/users?registration_saved=1'))
+        try:
+            store.configure_registration(actor, enabled=values.get('enabled') == '1',
+                                         activation_required=values.get('activation_required') == '1',
+                                         activation_code=values.getunicode('activation_code', ''))
+        except ValidationError:
+            _fail(400, 'invalid_request', '请先添加有效激活码，再开启激活码注册。')
+        bottle.redirect(_list_url('/admin/users', registration_saved=1, **admin_page_params()) + '#registration')
+
+    @app.post('/admin/registration/codes')
+    @guarded
+    def add_activation_code():
+        actor = admin_user()
+        values = bottle.request.forms
+        limit = values.get('max_accounts', '')
+        if not limit.isdecimal() or len(limit) > 16 or int(limit) > 2**53:
+            _fail(400, 'invalid_request', '激活账号上限必须为非负整数，0 表示无上限。')
+        store.add_activation_code(actor, values.getunicode('activation_code', ''), int(limit))
+        bottle.redirect(_list_url('/admin/users', code='added', **admin_page_params()) + '#activation-codes')
+
+    @app.post('/admin/registration/codes/<code_id>/disable')
+    @guarded
+    def disable_activation_code(code_id):
+        store.disable_activation_code(admin_user(), code_id)
+        bottle.redirect(_list_url('/admin/users', code='disabled', **admin_page_params()) + '#activation-codes')
 
     @app.post('/admin/users')
     @guarded
@@ -603,7 +651,7 @@ def install(app, store, callbacks=None):
             _fail(400, 'invalid_request', '未知的账号操作。')
         store.update_user(actor, target_id, action, role=values.get('role', 'member'),
                           password=values.getunicode('password', ''))
-        bottle.redirect(app_url('/admin/users?saved=1'))
+        bottle.redirect(_list_url('/admin/users', saved=1, **admin_page_params()))
 
     @app.get('/history')
     @guarded
@@ -612,17 +660,30 @@ def install(app, store, callbacks=None):
         tab = bottle.request.query.get('tab')
         cursor = bottle.request.query.get('cursor') or None
         if tab is None and cursor is None:
+            tab = 'overview'
             sections = [('reading', store.list_readings(uid, limit=3), ''),
                         ('search', store.list_searches(uid, limit=3), '')]
-            return render('account_history', tab='overview', sections=sections)
-
-        lists = {'reading': store.list_readings, 'search': store.list_searches,
-                 'progress': store.list_reading_progress}
-        tab = tab if tab in lists else 'search'
-        records = lists[tab](uid, cursor=cursor)
-        next_cursor = records['next_cursor']
-        next_url = app_url('/history?') + urlencode({'tab': tab, 'cursor': next_cursor}) if next_cursor else ''
-        return render('account_history', tab=tab, sections=[(tab, records, next_url)])
+            return_url = app_url('/history')
+        else:
+            if tab in ('saved', 'progress'):
+                # Old progress bookmarks still list all saved positions.
+                records = store.list_reading_progress(uid, cursor=cursor, without_history=tab == 'saved')
+            elif tab == 'reading':
+                records = store.list_readings(uid, cursor=cursor)
+            else:
+                tab = 'search'
+                records = store.list_searches(uid, cursor=cursor)
+            return_url = _list_url('/history', cursor, tab=tab)
+            next_cursor = records['next_cursor']
+            sections = [(tab, records, _list_url('/history', next_cursor, tab=tab) if next_cursor else '')]
+        has_saved = tab in ('overview', 'reading') and bool(
+            store.list_reading_progress(uid, limit=1, without_history=True)['items'])
+        populated = {kind for kind, records, _ in sections if records['items']}
+        # A folder can remember the last chapter before a page position is saved.
+        can_clear_reading = tab in ('overview', 'reading', 'progress') and (
+            'reading' in populated or 'progress' in populated or has_saved or store.has_folder_resume(uid))
+        return render('account_history', tab=tab, sections=sections, populated=populated, has_saved=has_saved,
+                      can_clear_reading=can_clear_reading, return_url=return_url)
 
     def redirect_history_change(changed, default_tab, *other_tabs):
         tab = bottle.request.forms.get('return_tab')
@@ -654,7 +715,7 @@ def install(app, store, callbacks=None):
         if not doc_id:
             _fail(400, 'invalid_request', '缺少文档标识。')
         store.clear_progress(current_user()['id'], doc_id)
-        redirect_history_change('progress', 'reading', 'progress')
+        redirect_history_change('progress', 'reading', 'progress', 'saved')
 
     @app.post('/history/reading/clear')
     @guarded
@@ -666,9 +727,10 @@ def install(app, store, callbacks=None):
     @app.get('/bookshelf')
     @guarded
     def bookshelf():
-        records = store.list_bookshelf(current_user()['id'], cursor=bottle.request.query.get('cursor') or None)
-        return render('account_bookshelf', records=records,
-                      next_url=app_url('/bookshelf?') + urlencode({'cursor': records['next_cursor']}) if records.get('next_cursor') else '')
+        cursor = bottle.request.query.get('cursor') or None
+        records = store.list_bookshelf(current_user()['id'], cursor=cursor)
+        return render('account_bookshelf', records=records, return_url=_list_url('/bookshelf', cursor),
+                      next_url=_list_url('/bookshelf', records['next_cursor']) if records['next_cursor'] else '')
 
     @app.post('/bookshelf/remove')
     @guarded

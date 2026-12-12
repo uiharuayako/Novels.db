@@ -206,6 +206,37 @@ def test_member_cannot_manage_users_and_last_admin_is_protected(store, users):
     assert next(item for item in store.list_users() if item['username'] == 'created')['role'] == 'member'
 
 
+def test_admin_user_pages_show_registration_and_latest_successful_login(store, users):
+    member = users[1]
+    for index in range(10):
+        store.create_user('reader%02d' % index, PASSWORD)
+    login(make_app(store))
+    login(make_app(store))
+    last_login = store.list_logins(member['id'])['items'][0]['created_at']
+    client = make_app(store, '/library')
+    login(client, 'admin')
+    first = client.get('/admin/users').html
+    rows = first.select('.account-user-row')
+    assert [row.h3.get_text() for row in rows] == ['reader%02d' % i for i in reversed(range(10))]
+    assert all('暂无记录' in row.get_text() for row in rows)
+    assert first.select_one('a[rel=next]')['href'] == '/library/admin/users?page=2'
+    second = client.get('/admin/users?page=2').html
+    rows = second.select('.account-user-row')
+    assert [row.h3.get_text() for row in rows] == ['member', 'admin']
+    assert [float(t['data-utc']) for t in rows[0].select('time')] == [member['created_at'], last_login]
+    assert second.select_one('a[rel=prev]')['href'] == '/library/admin/users?page=1'
+    assert not second.select('a[rel=next]')
+    activity = '/admin/users/' + member['id'] + '/activity?page=2'
+    assert rows[0].select_one('.account-actions a')['href'] == '/library' + activity
+    assert client.get(activity).html.select_one('main a')['href'] == '/library/admin/users?page=2'
+    assert len(client.get('/admin/users?page=invalid').html.select('.account-user-row')) == 10
+    assert len(client.get('/admin/users?page=999').html.select('.account-user-row')) == 2
+    result = client.post('/admin/users/' + member['id'] + '/update?page=2',
+                         {'csrf': csrf(client), 'action': 'delete'}, status=302)
+    assert parse_qs(urlsplit(result.location).query)['page'] == ['2']
+    assert len(client.get('/admin/users?page=2').html.select('.account-user-row')) == 1
+
+
 def test_history_and_session_ids_cannot_cross_accounts(store, users):
     admin, member = users
     event = store.begin_search(admin['id'], {'query': 'private admin query'}, {}, 'v1')
@@ -228,12 +259,17 @@ def test_history_overview_previews_both_categories_and_preserves_mounted_paginat
         path = f'/books/{index}.txt'
         book = store.register_document('library', 'file://' + path, path, title=f'Book {index}', format='txt')
         store.open_reading(uid, book['id'], settings['reading_epoch'], settings['progress_epoch'])
+        if index == 0:
+            store.save_progress(uid, book['id'], {'chunkIndex': 1}, 0, 'tab', 1, settings['progress_epoch'], progress=42)
         query = {'query': f'Query {index}'}
         event = store.begin_search(uid, query, {}, 'v1')
         store.complete_search(uid, event, query, {}, 1)
     client = make_app(store, '/library')
     login(client)
     overview = client.get('/history')
+    assert not overview.html.select('main .account-tabs, main a[href*="tab=saved"], main a[href*="tab=progress"]')
+    assert not overview.html.select('form[action$="/progress/delete"]')
+    assert len(overview.html.select('main .account-history-tools')) == 1
     assert [card.get_text() for card in overview.html.select('[aria-labelledby=history-reading] li h3')] == [
         'Book 20', 'Book 19', 'Book 18',
     ]
@@ -248,6 +284,61 @@ def test_history_overview_previews_both_categories_and_preserves_mounted_paginat
         last = client.get(next_url.removeprefix('/library'))
         assert [card.get_text() for card in last.html.select('.account-history-list li h3')] == [first_title]
         assert not last.html.select('.account-pagination a')
+        if tab == 'reading':
+            reader = last.html.select_one('.account-history-list a')['href']
+            assert parse_qs(urlsplit(reader).query)['return_to'] == [next_url]
+            assert '已读 42%' in last.text
+
+
+def test_only_saved_positions_outside_recent_history_have_a_separate_entry(store, users):
+    uid = users[1]['id']
+    settings = store.get_settings(uid)
+    client = make_app(store, '/library')
+    login(client)
+    book = store.register_document('library', 'file:///books/one.txt', '/books/one.txt', title='One', format='txt')
+    store.import_progress(uid, book['id'], {'chunkIndex': 2}, settings['progress_epoch'])
+    home = client.get('/history')
+    assert 'One' not in home.html.select_one('main').get_text()
+    assert home.html.select_one('.history-saved')['href'] == '/library/history?tab=saved'
+    positions = client.get('/history?tab=saved')
+    assert [title.text for title in positions.html.select('li h3')] == ['One']
+    assert '已保存位置' in positions.text
+    assert not positions.html.select('form[action$="/reading/delete"]')
+    assert not positions.html.select('progress')
+    other = make_app(store)
+    login(other, 'admin')
+    assert not other.get('/history?tab=saved', {'user_id': uid}).html.select('li h3')
+    store.open_reading(uid, book['id'], settings['reading_epoch'], settings['progress_epoch'])
+    assert not client.get('/history').html.select('.history-saved')
+    assert not client.get('/history?tab=saved').html.select('li h3')
+    assert client.get('/history?tab=reading').html.select_one('li h3').text == 'One'
+    store.delete_reading(uid, book['id'])
+    saved = client.get('/history?tab=saved')
+    clear = next(form for form in saved.forms.values() if form.action.endswith('/history/progress/delete'))
+    assert clear.submit().location.endswith('/library/history?tab=saved&changed=progress')
+    assert not client.get('/history').html.select('.history-saved')
+    assert store.get_progress(uid, book['id']) is None
+
+
+def test_empty_history_only_offers_cleanup_for_a_retained_folder_resume(store, users):
+    uid = users[1]['id']
+    client = make_app(store)
+    login(client)
+    empty = client.get('/history')
+    assert not empty.html.select('main form')
+    assert len(empty.html.select('main a[href="/"]')) == 1
+    assert len(client.get('/bookshelf').html.select('main a[href="/"]')) == 1
+    book = store.register_document('library', 'file:///books/one.txt', '/books/one.txt', format='txt')
+    store.save_settings(uid, flags={'reading_history_enabled': False})
+    settings = store.get_settings(uid)
+    store.open_reading(uid, book['id'], settings['reading_epoch'], settings['progress_epoch'], folder_key='folder')
+    page = client.get('/history')
+    assert not page.html.select('.history-saved')
+    assert len(page.html.select('main form')) == 1
+    clear = next(form for form in page.forms.values() if 'include_progress' in form.fields)
+    assert clear.submit(status=302).location.endswith('/history?changed=reading-all')
+    assert store.get_folder_resume(uid, 'folder') is None
+    assert not client.get('/history').html.select('main form')
 
 
 def test_history_labels_zero_small_and_normal_saved_progress(store, users):
@@ -255,11 +346,13 @@ def test_history_labels_zero_small_and_normal_saved_progress(store, users):
     book = store.register_document('library', 'file:///books/book.txt', '/books/book.txt', format='txt')
     settings = store.get_settings(uid)
     store.open_reading(uid, book['id'], settings['reading_epoch'], settings['progress_epoch'])
+    store.add_to_shelf(uid, book['id'])
     client = make_app(store)
     login(client)
     for revision, (value, label) in enumerate([(0, '已读 0%'), (0.5, '已读 <1%'), (37.5, '已读 38%')]):
         store.save_progress(uid, book['id'], {'chunkIndex': 0}, revision, 'tab', revision + 1,
                             settings['progress_epoch'], progress=value)
+        assert client.get('/bookshelf').html.select_one('progress')['aria-label'] == label
         for tab in ('reading', 'progress'):
             page = client.get('/history?tab=' + tab)
             assert page.html.select_one('.app-reading-progress span').get_text() == label
