@@ -162,6 +162,25 @@ class ApplicationData:
         query = self.prepare_search(self.webui.get_config(), bottle.request.forms)
         bottle.redirect(auth.app_url('/results') + '?' + urlencode(query), 303)
 
+    def search_history(self):
+        page = self.store.list_searches(auth.current_user()['id'], cursor=bottle.request.query.get('cursor'))
+        config = self.webui.get_config()
+        defaults = self.webui.get_query(config, {})
+        items = []
+        for entry in page['items']:
+            query = entry['query']
+            params = {key: str(query[key]) for key in SEARCH_FIELDS
+                      if key == 'query' or query[key] != defaults[key]}
+            if not config['rclc_nosettings']:
+                for key in ('stem', 'collapsedups'):
+                    value = entry['settings_snapshot'].get(key)
+                    if value is not None and value != config[key]:
+                        params[key] = str(int(value))
+            items.append({'id': entry['id'], 'params': params, 'result_count': entry['result_count'],
+                          'completed_at': int(entry['completed_at'] * 1000)})
+        return json_response({'items': items, 'next_cursor': page['next_cursor'],
+                              'enabled': auth.current_settings()['search_history_enabled']})
+
     def finish_search(self, event, query, config, result_count, recommendation_ids=None):
         if not event:
             return
@@ -179,7 +198,6 @@ class ApplicationData:
             'document_id': document['id'], 'title': document['title'],
             'format': document['format'], 'source_query': source_query,
             'folder_name': folder_name(document['source_path']),
-            'recommendation_handle': auth.sign_payload({'document_id': document['id']}, 'recommendation-add'),
         }
 
     def search_recommendations(self, config):
@@ -194,7 +212,7 @@ class ApplicationData:
                 candidates.append(self.recommendation_card(document, item['source_query']))
         return candidates
 
-    def daily_recommendations(self, config, day):
+    def daily_recommendations(self, config, day, limit):
         # Seek randomly into the complete index, without generating excerpts or
         # using the user's search result/page limits or personal history.
         mime_types = sorted({FORMAT_MIME[fmt] for fmt in self.webui.READER_SUPPORTED_FORMATS if fmt in FORMAT_MIME})
@@ -225,7 +243,7 @@ class ApplicationData:
                 continue
             seen.add(document['id'])
             items.append(self.recommendation_card(document))
-            if len(items) == 6:
+            if len(items) == limit:
                 break
         return items
 
@@ -246,7 +264,7 @@ class ApplicationData:
             self.store.remove_recommendation(uid, document_id)
         if api:
             return json_response({'saved': saved, 'document_id': document_id})
-        bottle.redirect(auth.safe_next(data.get('next', auth.app_url('/#search-recommendations'))), 303)
+        bottle.redirect(auth.safe_next(data.get('next', auth.app_url('/#daily-recommendations'))), 303)
 
     def version(self, path):
         stat = os.stat(path)
@@ -467,6 +485,15 @@ class ApplicationData:
             progress=data.get('progress'))
         return json_response(result)
 
+    def bookshelf(self):
+        page = self.store.list_bookshelf(
+            auth.current_user()['id'], limit=100, cursor=bottle.request.query.get('cursor'))
+        fields = ('document_id', 'title', 'format', 'folder_name')
+        return json_response({
+            'items': [{key: item[key] for key in fields} for item in page['items']],
+            'next_cursor': page['next_cursor'],
+        })
+
     def add_shelf(self):
         data = request_json()
         context = auth.read_payload(data.get('handle', ''), 'reader-open')
@@ -536,6 +563,7 @@ class ApplicationData:
             return handler
 
         self.app.route('/search', method='POST', callback=endpoint(self.begin_search))
+        self.app.route('/api/search/history', method='GET', callback=endpoint(self.search_history))
         self.app.route('/recommendations/add', method='POST',
                        callback=endpoint(lambda: self.change_recommendation(True)))
         self.app.route('/recommendations/remove', method='POST',
@@ -549,6 +577,7 @@ class ApplicationData:
         self.app.route('/api/reader/progress/<document_id>', method='GET',
                        callback=endpoint(lambda document_id: json_response(self.progress_response(document_id))))
         self.app.route('/api/reader/progress/<document_id>', method='POST', callback=endpoint(self.save_progress))
+        self.app.route('/api/bookshelf', method='GET', callback=endpoint(self.bookshelf))
         self.app.route('/api/bookshelf/add', method='POST', callback=endpoint(self.add_shelf))
 
         def remove_shelf():

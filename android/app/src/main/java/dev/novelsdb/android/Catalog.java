@@ -15,9 +15,13 @@ import java.util.List;
 import java.util.Map;
 
 final class Catalog {
-    record SearchPage(List<Map<String, Object>> items, int nextPage, String searchId) {}
+    record SearchPage(List<Map<String, Object>> items, int page, int pageSize, int total,
+                      int nextPage, String searchId) {}
     record Directory(String path, String title, List<Map<String, String>> breadcrumbs,
                      List<Map<String, Object>> items, String cursor) {}
+    record ShelfBook(String title, String format, String folderName) {
+        boolean isFolder() { return "folder".equals(format); }
+    }
 
     private final Instance instance;
     private final Transfers transfers;
@@ -27,15 +31,109 @@ final class Catalog {
         this.transfers = transfers;
     }
 
-    SearchPage search(String query, int page, String searchId) throws IOException, JSONException {
+    Map<String, Object> today() throws IOException, JSONException {
+        JSONObject data = transfers.readJson(instance.base.resolve("api/today"));
+        JSONArray raw = data.getJSONArray("items");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject row = raw.getJSONObject(i);
+            JSONObject sources = row.getJSONObject("sources");
+            Map<String, Object> item = new HashMap<>();
+            item.put("document", row.getString("document_id"));
+            item.put("title", row.getString("title"));
+            item.put("format", row.getString("format"));
+            item.put("folder", row.getString("folder_name"));
+            item.put("query", text(row, "source_query"));
+            item.put("primary", row.getString("primary_source"));
+            item.put("reads", row.optInt("reads"));
+            item.put("random", sources.optInt("random"));
+            item.put("search", sources.optInt("search"));
+            item.put("leaderboard", sources.optInt("leaderboard"));
+            items.add(item);
+        }
+        Map<String, Object> today = new HashMap<>();
+        today.put("date", data.getString("date"));
+        today.put("notice", data.getString("notice"));
+        today.put("items", items);
+        return today;
+    }
+
+    Map<Library.Origin, ShelfBook> bookshelf() throws IOException, JSONException {
+        Map<Library.Origin, ShelfBook> books = new HashMap<>();
+        URI endpoint = instance.base.resolve("api/bookshelf");
+        String cursor = "";
+        do {
+            Uri.Builder url = Uri.parse(endpoint.toString()).buildUpon();
+            if (!cursor.isEmpty()) url.appendQueryParameter("cursor", cursor);
+            JSONObject data = transfers.readJson(URI.create(url.toString()));
+            JSONArray items = data.getJSONArray("items");
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject row = items.getJSONObject(i);
+                String document = row.getString("document_id");
+                if (!isDocument(document)) throw new Transfers.Problem("实例返回了无效的书目编号。");
+                books.put(new Library.Origin(instance.libraryKey(), document),
+                    new ShelfBook(row.getString("title"), row.getString("format"), row.getString("folder_name")));
+            }
+            cursor = text(data, "next_cursor");
+        } while (!cursor.isEmpty());
+        return books;
+    }
+
+    Map<String, Object> searchOptions() throws IOException, JSONException {
+        JSONObject data = transfers.readJson(instance.base.resolve("api/search/options"));
+        JSONArray dirs = data.getJSONArray("dirs");
+        List<String> folders = new ArrayList<>();
+        for (int i = 0; i < dirs.length(); i++) folders.add(dirs.getString(i));
+        Map<String, Object> options = new HashMap<>();
+        options.put("dirs", folders);
+        options.put("defaultSort", data.getString("default_sort"));
+        options.put("pageSize", data.getInt("page_size"));
+        options.put("locked", data.getBoolean("locked"));
+        options.put("stem", data.getBoolean("stem"));
+        options.put("collapsedups", data.getBoolean("collapsedups"));
+        return options;
+    }
+
+    Map<String, Object> searchHistory(String cursor) throws IOException, JSONException {
+        Uri.Builder url = Uri.parse(instance.base.resolve("api/search/history").toString()).buildUpon();
+        if (!cursor.isEmpty()) url.appendQueryParameter("cursor", cursor);
+        JSONObject data = transfers.readJson(URI.create(url.toString()));
+        JSONArray raw = data.getJSONArray("items");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject row = raw.getJSONObject(i);
+            JSONObject fields = row.getJSONObject("params");
+            Map<String, String> params = new HashMap<>();
+            for (var keys = fields.keys(); keys.hasNext();) {
+                String key = keys.next();
+                params.put(key, fields.getString(key));
+            }
+            Map<String, Object> item = new HashMap<>();
+            item.put("id", row.getString("id"));
+            item.put("params", params);
+            item.put("total", row.getInt("result_count"));
+            item.put("time", row.getLong("completed_at"));
+            items.add(item);
+        }
+        Map<String, Object> page = new HashMap<>();
+        page.put("items", items);
+        page.put("enabled", data.getBoolean("enabled"));
+        page.put("cursor", text(data, "next_cursor"));
+        return page;
+    }
+
+    SearchPage search(Map<String, String> params, int page, String searchId) throws IOException, JSONException {
         URI endpoint = instance.base.resolve("api/search");
         JSONObject data;
-        if (page == 1) {
+        // A new search records history. Browsing back to page one is still a GET,
+        // including when history is paused and the server returns an empty ID.
+        if (searchId == null) {
             String csrf = transfers.readJson(instance.base.resolve("api/account")).getString("csrf");
-            data = transfers.requestJson(endpoint, new JSONObject().put("query", query), csrf);
+            data = transfers.requestJson(endpoint, new JSONObject(params), csrf);
         } else {
-            URI url = URI.create(Uri.parse(endpoint.toString()).buildUpon()
-                .appendQueryParameter("query", query)
+            Uri.Builder builder = Uri.parse(endpoint.toString()).buildUpon();
+            params.forEach(builder::appendQueryParameter);
+            URI url = URI.create(builder
                 .appendQueryParameter("page", Integer.toString(page))
                 .appendQueryParameter("search_id", searchId).build().toString());
             data = transfers.readJson(url);
@@ -48,12 +146,16 @@ final class Catalog {
             item.put("key", page + ":" + i);
             item.put("title", row.getString("title"));
             item.put("format", text(row, "format"));
+            item.put("folder", text(row, "folder"));
+            item.put("modified", text(row, "modified"));
+            item.put("author", text(row, "author"));
             item.put("snippet", text(row, "snippet"));
             item.put("document", text(row, "document_id"));
             item.put("preview", text(row, "preview_url"));
             items.add(item);
         }
-        return new SearchPage(items, data.optInt("next_page", 0), text(data, "search_id"));
+        return new SearchPage(items, data.getInt("page"), data.optInt("page_size", 0),
+            data.optInt("total", -1), data.optInt("next_page", 0), text(data, "search_id"));
     }
 
     Directory list(String path, String cursor) throws IOException, JSONException {

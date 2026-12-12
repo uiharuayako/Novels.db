@@ -1,16 +1,28 @@
 import { effect, host, Image, Keyboard, mount, nativeComponent, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import type { JSX, ViewStyle } from "nsh";
+import { Button, Input, Select } from "nsh/base";
+import type { ImageAsset, JSX, ScrollRef, ViewStyle } from "nsh";
 
 import mark from "./assets/novels.svg";
+import todayIcon from "./assets/today.svg";
+import hills from "./assets/hills.svg";
 import discoverIcon from "./assets/discover.svg";
+import searchIcon from "./assets/search.svg";
 import filesIcon from "./assets/files.svg";
+import filterIcon from "./assets/filter.svg";
 import leaderboardIcon from "./assets/leaderboard.svg";
 import shelfIcon from "./assets/shelf.svg";
 import historyIcon from "./assets/history.svg";
+import analysisIcon from "./assets/analysis.svg";
+import onlineIcon from "./assets/online.svg";
+import accountIcon from "./assets/account.svg";
 import moreIcon from "./assets/more.svg";
 
-type Tab = "discover" | "files" | "leaderboard" | "shelf" | "history" | "more";
+type Tab = "today" | "discover" | "leaderboard" | "shelf" | "more";
+type TodayBook = {
+  document: string; title: string; folder: string; format: string; query: string; primary: string;
+  random: number; search: number; leaderboard: number; reads: number;
+};
+type MorePage = "files" | "history" | "search_history" | "analysis" | "settings";
 type Book = { id: string; name: string; opened: number; reads: number };
 type ShelfPreview = { kind: "group" | "book"; title: string; subtitle: string; format: string };
 type ShelfEntry =
@@ -27,6 +39,7 @@ type ShelfEntry =
       kind: "book";
       key: string;
       openBookId: string;
+      downloaded: boolean;
       title: string;
       folderName: string;
       lastFileName: string;
@@ -35,14 +48,27 @@ type ShelfEntry =
       progress: number;
       opened: number;
       pinned: boolean;
-      detail: string;
+      detail?: string;
     };
-type SearchHit = { key: string; title: string; format: string; snippet: string; document: string; preview: string };
+type SearchHit = {
+  key: string; title: string; format: string; folder: string; modified: string;
+  author: string; snippet: string; document: string; preview: string;
+};
+type SearchFilters = {
+  dir?: string; after?: string; before?: string; sort?: string; ascending?: string;
+  stem?: string; collapsedups?: string; perpage?: string;
+};
+type SearchRequest = SearchFilters & { query: string };
+type PastSearch = { id: string; params: SearchRequest; time: number; total: number };
+type SearchHistoryPage = { items: PastSearch[]; enabled: boolean; cursor: string };
+type SearchOptions = {
+  dirs: string[]; defaultSort: string; pageSize: number; locked: boolean; stem: boolean; collapsedups: boolean;
+};
 type Crumb = { name: string; path: string };
 type ShelfCrumb = { id: string; name: string };
 type FileEntry = { name: string; path: string; kind: "directory" | "file"; format: string; supported: boolean; unavailable: string };
 type State = {
-  screen: Tab | "settings" | "analysis" | "web" | "text";
+  screen: Tab | MorePage | "web" | "text";
   tab: Tab;
   address: string;
   ink: boolean;
@@ -59,14 +85,24 @@ type State = {
   shelfTotalBooks?: number;
   history?: Book[];
   readingTotal?: number;
+  readingSeconds?: number;
   downloadTotal?: number;
+  openedDownloads?: number;
+  shelfFolders?: number;
+  localShelfOnly?: boolean;
   shelfError?: boolean;
-  searchQuery?: string;
+  shelfLoading?: boolean;
+  shelfNotice?: string;
+  today?: { date: string; items: TodayBook[]; notice: string };
+  todayError?: string;
+  searchParams?: SearchFilters & { query?: string };
   searchItems?: SearchHit[];
   searchLoading?: boolean;
-  searchSubmitted?: boolean;
   searchError?: string;
-  searchMore?: boolean;
+  searchPage?: number;
+  searchPageSize?: number;
+  searchTotal?: number;
+  searchNext?: number;
   directoryTitle?: string;
   directoryPath?: string;
   directoryCrumbs?: Crumb[];
@@ -89,11 +125,10 @@ const ink: typeof color = {
 };
 
 const tabs = [
+  { name: "today", title: "Today", icon: todayIcon },
   { name: "discover", title: "发现", icon: discoverIcon },
-  { name: "files", title: "文件", icon: filesIcon },
   { name: "leaderboard", title: "排行榜", icon: leaderboardIcon },
   { name: "shelf", title: "书架", icon: shelfIcon },
-  { name: "history", title: "历史", icon: historyIcon },
   { name: "more", title: "更多", icon: moreIcon },
 ] as const;
 
@@ -167,79 +202,514 @@ function TextNotice(props: { theme: Theme; children: string; error?: boolean }) 
   }}>{props.children}</Text>;
 }
 
-function Row(props: {
+type EntryProps = {
   theme: Theme; title: string; detail?: string; onPress: () => void; disabled?: boolean;
-  roleLabel?: string;
-}) {
+  icon?: ImageAsset;
+};
+
+function Row(props: EntryProps & { roleLabel?: string }) {
   return (
     <Button accessibilityLabel={props.roleLabel ?? props.title} onPress={props.onPress} disabled={props.disabled}
       activeStyle={{ backgroundColor: props.theme.pressed }}
       style={{
-        gap: 4, minHeight: 52, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 8,
-        backgroundColor: props.theme.chrome, justifyContent: "center", flexShrink: 1,
+        flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, paddingHorizontal: 13,
+        paddingVertical: 10, borderRadius: 8, backgroundColor: props.theme.chrome, flexShrink: 1,
       }}>
-      <Text style={{ fontSize: 15, fontWeight: "600", numberOfLines: 2, color: props.theme.text }}>{props.title}</Text>
-      <If when={props.detail}>
-        <Text style={{ fontSize: 13, lineHeight: 19, numberOfLines: 3, color: props.theme.muted }}>{props.detail}</Text>
+      <If when={props.icon}>
+        {(icon) => <Image src={icon()} style={{ width: 22, height: 22, tintColor: props.theme.accent }} />}
       </If>
+      <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+        <Text style={{ fontSize: 15, fontWeight: "600", numberOfLines: 2, color: props.theme.text }}>{props.title}</Text>
+        <If when={props.detail}>
+          <Text style={{ fontSize: 13, lineHeight: 19, numberOfLines: 3, color: props.theme.muted }}>{props.detail}</Text>
+        </If>
+      </View>
     </Button>
   );
 }
 
-function Entry(props: {
-  theme: Theme; title: string; detail?: string; onPress: () => void; disabled?: boolean;
-}) {
+function Entry(props: EntryProps) {
   return (
     <View style={{ borderWidth: 1, borderRadius: 9, borderColor: props.theme.border }}>
-      <Row theme={props.theme} title={props.title} detail={props.detail} onPress={props.onPress} disabled={props.disabled} />
+      <Row theme={props.theme} icon={props.icon} title={props.title} detail={props.detail} onPress={props.onPress} disabled={props.disabled} />
     </View>
   );
 }
 
-function Discover(props: {
-  theme: Theme; state: State; query: string; setQuery: (text: string) => void; search: () => void;
-  more: () => void; signIn: () => void; online: () => void; open: (id: string) => void;
+const searchSorts = [
+  { value: "relevancyrating", title: "相关程度" }, { value: "mtime", title: "修改时间" },
+  { value: "url", title: "文件路径" }, { value: "filename", title: "文件名" },
+  { value: "fbytes", title: "文件大小" }, { value: "author", title: "作者" },
+];
+
+function SearchLink(props: { theme: Theme; label: string; press: () => void; disabled?: boolean }) {
+  return (
+    <Button accessibilityLabel={props.label} onPress={props.press} disabled={props.disabled}
+      activeStyle={{ backgroundColor: props.theme.pressed }}
+      style={{ minHeight: 44, paddingHorizontal: 5, justifyContent: "center", borderRadius: 7 }}>
+      <Text style={{ fontSize: 13, fontWeight: "600", color: props.disabled ? props.theme.disabled : props.theme.accent }}>
+        {props.label}
+      </Text>
+    </Button>
+  );
+}
+
+function SearchSelect(props: {
+  theme: Theme; label: string; items: { value: string; title: string }[];
+  value: string; change: (value: string) => void; searchable?: boolean;
 }) {
   return (
-    <Page>
-      <Heading theme={props.theme}>发现</Heading>
-      <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8 }}>
-        <Input accessibilityLabel="搜索书库" placeholder="搜索书名或正文" value={props.query}
-          onChange={({ value }) => props.setQuery(value)} onSubmit={props.search} returnKeyType="search"
-          maxLength={4096} autoCapitalize="none" autoCorrect={false}
-          style={{
-            flex: 1, minWidth: 0, minHeight: 48, paddingHorizontal: 12, fontSize: 15,
-            borderWidth: 1, borderRadius: 8, borderColor: props.theme.border, color: props.theme.text,
-            placeholderColor: props.theme.muted, backgroundColor: props.theme.chrome,
-          }} />
-        <Action label="搜索" theme={props.theme} primary onPress={props.search} disabled={props.state.searchLoading} />
+    <Select items={props.items} value={props.value} onChange={({ value }) => props.change(value ?? "")}
+      accessibilityLabel={props.label} searchable={props.searchable} searchPlaceholder="输入文件夹名"
+      searchAccessibilityLabel="查找文件夹" popupStyle={{ backgroundColor: props.theme.chrome, padding: 12,
+        borderTopLeftRadius: 16, borderTopRightRadius: 16 }}
+      backdropStyle={{ backgroundColor: "#15271f66" }}
+      itemStyle={{ minHeight: 48, padding: 12, color: props.theme.text, fontSize: 16 }}
+      searchStyle={{ minHeight: 48, padding: 10, color: props.theme.text, placeholderColor: props.theme.muted, fontSize: 15 }}
+      empty={<TextNotice theme={props.theme}>没有匹配的文件夹</TextNotice>}
+      trigger={
+        <View style={{
+          minHeight: 46, flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 7,
+          borderColor: props.theme.border, borderWidth: 1, backgroundColor: props.theme.chrome, borderRadius: 8,
+        }}>
+          <Text style={{ flex: 1, fontSize: 14, numberOfLines: 1, color: props.theme.text }}>
+            {props.items.find((item) => item.value === props.value)?.title ?? props.value}
+          </Text>
+          <Text style={{ color: props.theme.accent, fontSize: 10 }}>▼</Text>
+        </View>
+      } />
+  );
+}
+
+function SearchFields(props: {
+  theme: Theme; filters: SearchFilters; options: SearchOptions; change: (filters: SearchFilters) => void;
+  submit: () => void; settings: () => void; loading: boolean;
+}) {
+  const update = (patch: SearchFilters) => props.change({ ...props.filters, ...patch });
+  const label = { fontSize: 13, color: props.theme.muted };
+  const dateStyle = {
+    flex: 1, minWidth: 0, minHeight: 46, fontSize: 14, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1,
+    color: props.theme.text, borderColor: props.theme.border, placeholderColor: props.theme.muted,
+  };
+  const folders = [{ value: "", title: "全部文件夹" }, ...props.options.dirs.map((dir) => ({ value: dir, title: dir }))];
+  const sizes = [...[5, 10, 15].filter((size) => size < props.options.pageSize), props.options.pageSize]
+    .map((size) => ({ value: String(size), title: size + " 条" }));
+  const checked = (key: "stem" | "collapsedups") => props.filters[key] ? props.filters[key] === "1" : props.options[key];
+  const toggle = (key: "stem" | "collapsedups") =>
+    update({ [key]: checked(key) !== props.options[key] ? "" : checked(key) ? "0" : "1" });
+  return (
+    <View style={{ gap: 9, paddingHorizontal: 13, paddingBottom: 14 }}>
+      <Text style={label}>所在文件夹</Text>
+      <SearchSelect theme={props.theme} label="所在文件夹" items={folders} searchable
+        value={props.filters.dir ?? ""} change={(dir) => update({ dir })} />
+      <Text style={label}>修改日期 · 年 / 年-月 / 年-月-日</Text>
+      <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        <Input accessibilityLabel="起始日期" placeholder="起始日期" value={props.filters.after ?? ""}
+          onChange={({ value }) => update({ after: value.trim() })} maxLength={10} style={dateStyle} />
+        <Text style={label}>至</Text>
+        <Input accessibilityLabel="截止日期" placeholder="截止日期" value={props.filters.before ?? ""}
+          onChange={({ value }) => update({ before: value.trim() })} maxLength={10} style={dateStyle} />
       </View>
-      <Action label="网页发现" theme={props.theme} onPress={props.online} />
-      <If when={props.state.loginRequired}>
-        <Action label="登录实例" theme={props.theme} onPress={props.signIn} />
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <View style={{ flex: 1.3, minWidth: 0, gap: 7 }}>
+          <Text style={label}>排序方式</Text>
+          <SearchSelect theme={props.theme} label="排序方式" items={searchSorts}
+            value={props.filters.sort || props.options.defaultSort}
+            change={(sort) => update({ sort: sort === props.options.defaultSort ? "" : sort })} />
+        </View>
+        <View style={{ flex: 1, gap: 7 }}>
+          <Text style={label}>顺序</Text>
+          <SearchSelect theme={props.theme} label="排列顺序" items={[{ value: "", title: "降序" }, { value: "1", title: "升序" }]}
+            value={props.filters.ascending ?? ""} change={(ascending) => update({ ascending })} />
+        </View>
+        <If when={!props.options.locked && sizes.length > 1}>
+          <View style={{ flex: 1, gap: 7 }}>
+            <Text style={label}>每页</Text>
+            <SearchSelect theme={props.theme} label="每页结果数" items={sizes}
+              value={props.filters.perpage || String(props.options.pageSize)}
+              change={(value) => update({ perpage: value === String(props.options.pageSize) ? "" : value })} />
+          </View>
+        </If>
+      </View>
+      <If when={!props.options.locked}>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <PreferenceToggle theme={props.theme} label="词形匹配" checked={checked("stem")} toggle={() => toggle("stem")} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <PreferenceToggle theme={props.theme} label="合并重复" checked={checked("collapsedups")} toggle={() => toggle("collapsedups")} />
+          </View>
+        </View>
       </If>
-      <If when={props.state.searchLoading}>
-        <TextNotice theme={props.theme}>正在搜索…</TextNotice>
+      <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        <If when={!props.options.locked}>
+          <SearchLink theme={props.theme} label="搜索设置" press={props.settings} />
+        </If>
+        <Action theme={props.theme} label="重置" onPress={() => props.change({})} />
+        <Action theme={props.theme} label="应用并搜索" onPress={props.submit} primary fill disabled={props.loading} />
+      </View>
+    </View>
+  );
+}
+
+function SearchResult(props: {
+  theme: Theme; item: SearchHit; number: number; term: string; ink: boolean; busy: boolean; open: () => void;
+}) {
+  const expanded = signal(false);
+  const excerpt = Array.from(props.item.snippet.replace(/\s+/g, " ").trim());
+  const expandable = excerpt.length > 200;
+  const preview = () => !expanded() && expandable ? excerpt.slice(0, 200).join("") + "…" : excerpt.join("");
+  const canOpen = () => !!(props.item.document || props.item.preview);
+  const meta = { fontSize: 11, lineHeight: 15, color: props.theme.muted };
+  return (
+    <View style={{ backgroundColor: props.theme.chrome, borderWidth: 1, borderColor: props.theme.border, borderRadius: 11 }}>
+      <Button accessibilityLabel={props.item.title} onPress={props.open} disabled={props.busy || !canOpen()}
+        activeStyle={{ backgroundColor: props.theme.pressed }}
+        style={{ paddingHorizontal: 10, paddingTop: 3, paddingBottom: 8, borderRadius: 11 }}>
+        <View style={{ minHeight: 44, justifyContent: "center", gap: 2, paddingRight: expandable ? 66 : 0 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View style={{ backgroundColor: props.theme.selected, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 2 }}>
+              <Text style={{ fontSize: 10, fontWeight: "700", color: props.theme.accent }}>
+                {props.item.format.toUpperCase() || "文档"}
+              </Text>
+            </View>
+            <Text style={{ flex: 1, fontSize: 15, lineHeight: 20, fontWeight: "700", color: props.theme.text,
+              numberOfLines: expandable && !expanded() ? 1 : undefined }}>{props.item.title}</Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+            <If when={props.number > 0}>
+              <Text style={{ ...meta, fontWeight: "600" }}>{"#" + props.number}</Text>
+            </If>
+            <Text style={{ ...meta, flex: 1, numberOfLines: 1 }}>
+              {[props.item.folder, props.item.author].filter(Boolean).join(" · ")}
+            </Text>
+            <Text style={meta}>{props.item.modified}</Text>
+            <Text style={{ ...meta, color: props.theme.accent, fontWeight: "600" }}>
+              {canOpen() ? (props.item.preview ? "在线预览 ↗" : "点击阅读") : "暂不支持阅读"}
+            </Text>
+          </View>
+        </View>
+        <If when={excerpt.length > 0}>
+          <Text style={{ fontSize: 12, lineHeight: 17, color: props.theme.text }}>
+            {props.term && preview().includes(props.term)
+              ? preview().split(props.term).map((part, index) => (
+                <Text>{index > 0 ? <Text style={{
+                  fontWeight: "700", color: props.ink ? props.theme.text : "#784812",
+                  backgroundColor: props.ink ? props.theme.selected : "#f6e7cd",
+                }}>{props.term}</Text> : ""}{part}</Text>
+              )) : preview()}
+          </Text>
+        </If>
+      </Button>
+      <If when={expandable}>
+        <Button accessibilityLabel={expanded() ? "收起摘要" : "展开摘要"} expanded={expanded()}
+          onPress={() => expanded.set(!expanded())} activeStyle={{ opacity: 0.7 }}
+          style={{ position: "absolute", top: 3, right: 5, minHeight: 44, width: 68,
+            alignItems: "center", justifyContent: "center" }}>
+          <View style={{ backgroundColor: props.theme.selected, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 5 }}>
+            <Text style={{ fontSize: 12, fontWeight: "600", color: props.theme.accent }}>
+              {expanded() ? "收起摘要" : "展开摘要"}
+            </Text>
+          </View>
+        </Button>
       </If>
-      <If when={props.state.searchError}>
-        <TextNotice theme={props.theme} error>{props.state.searchError ?? ""}</TextNotice>
+    </View>
+  );
+}
+
+function SearchPager(props: { theme: Theme; state: State; page: (page: number) => void }) {
+  const current = () => props.state.searchPage ?? 1;
+  const pages = () => props.state.searchPageSize ? Math.ceil((props.state.searchTotal ?? 0) / props.state.searchPageSize) : 0;
+  const first = () => current() <= 1 || props.state.searchLoading;
+  const last = () => !props.state.searchNext || props.state.searchLoading;
+  const target = signal<string | null>(null);
+  const valid = () => Number(target()) >= 1 && Number(target()) <= pages() && Number.isInteger(Number(target()));
+  const jump = () => {
+    if (!valid()) return;
+    const page = Number(target());
+    target.set(null);
+    props.page(page);
+  };
+  return (
+    <View style={{ backgroundColor: props.theme.chrome, borderTopWidth: 1, borderTopColor: props.theme.border, alignItems: "center" }}>
+      <View style={{ width: "100%", maxWidth: 520, flexDirection: "row", alignItems: "center", paddingHorizontal: 10 }}>
+        <If when={target() !== null} else={
+          <View style={{ flex: 1, flexDirection: "row", alignItems: "center" }}>
+            <SearchLink theme={props.theme} label="首页" disabled={first()} press={() => props.page(1)} />
+            <SearchLink theme={props.theme} label="上一页" disabled={first()} press={() => props.page(current() - 1)} />
+            <Button accessibilityLabel={pages() ? "第 " + current() + " 页，共 " + pages() + " 页，跳转页码" : "第 " + current() + " 页"}
+              style={{ flex: 1, alignItems: "center", justifyContent: "center", minHeight: 44 }}
+              disabled={!pages() || props.state.searchLoading} onPress={() => target.set(String(current()))}>
+              <View style={{ backgroundColor: props.theme.selected, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                <Text accessibilityLiveRegion="polite" style={{ fontSize: 14, color: props.theme.accent, fontWeight: "700" }}>
+                  {pages() ? current() + " / " + pages() + " ▾" : "第 " + current() + " 页"}
+                </Text>
+              </View>
+            </Button>
+            <SearchLink theme={props.theme} label="下一页" disabled={last()} press={() => props.page(current() + 1)} />
+            <If when={pages() > 0}>
+              <SearchLink theme={props.theme} label="末页" disabled={last()} press={() => props.page(pages())} />
+            </If>
+          </View>
+        }>
+          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <SearchLink theme={props.theme} label="取消" press={() => { Keyboard.dismiss(); target.set(null); }} />
+            <Input accessibilityLabel="跳转页码" keyboardType="number-pad" autoFocus selectTextOnFocus
+              value={target() ?? ""} onChange={({ value }) => target.set(value)} onSubmit={jump}
+              style={{ flex: 1, minWidth: 0, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: props.theme.border,
+                fontSize: 16, textAlign: "center", color: props.theme.text }} />
+            <Text style={{ fontSize: 14, color: props.theme.muted }}>{"共 " + pages() + " 页"}</Text>
+            <SearchLink theme={props.theme} label="跳转" disabled={!valid()} press={jump} />
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+const todayFilters = [
+  { key: "all", label: "全部", empty: "文库中还没有可推荐的书。" },
+  { key: "random", label: "随机推荐", empty: "今天暂无随机推荐。" },
+  { key: "search", label: "搜索推荐", empty: "到「发现」搜索感兴趣的内容，这里会出现相关书目。" },
+  { key: "leaderboard", label: "七日榜", empty: "最近七天还没有上榜的书。" },
+] as const;
+
+type TodayFilter = (typeof todayFilters)[number];
+
+function TodayCard(props: { theme: Theme; ink: boolean; book: TodayBook; filter: TodayFilter; open: () => void; busy: boolean }) {
+  const cover = () => props.ink ? "#303030" : props.book.primary === "leaderboard" ? "#975942" :
+    props.book.primary === "search" ? "#46647c" : "#3e6655";
+  const sources = () => [
+    props.book.random && "随机推荐",
+    props.book.search && "搜索推荐",
+    props.book.leaderboard && ("七日榜 #" + props.book.leaderboard),
+  ].filter(Boolean).join(" · ");
+  const context = () => props.book.leaderboard && props.filter.key !== "search" ? props.book.reads + " 次阅读" :
+    props.book.search ? (props.book.query ? "“" + props.book.query + "”" : "手动加入") : "";
+  return (
+    <Button accessibilityLabel={props.book.title + "，" + sources()} onPress={props.open} disabled={props.busy}
+      activeStyle={{ backgroundColor: props.theme.pressed }}
+      style={{ flexDirection: "row", alignItems: "center", gap: 13, padding: 13, borderWidth: 1,
+        borderColor: props.theme.border, backgroundColor: props.theme.chrome, borderRadius: 12 }}>
+      <View style={{ width: 52, height: 72, backgroundColor: cover(), borderRadius: 4, overflow: "hidden",
+        alignItems: "center", justifyContent: "space-between", paddingTop: 10 }}>
+        <Text style={{ color: "#fffefa", fontSize: 10, fontWeight: "700" }}>{props.book.format.toUpperCase()}</Text>
+        <Image src={hills} style={{ width: 52, height: 42, filter: props.ink ? "grayscale(1)" : undefined }} />
+        <View style={{ position: "absolute", top: 0, left: 4, bottom: 0, width: 1, backgroundColor: "#ffffff55" }} />
+      </View>
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={{ fontWeight: "600", fontSize: 12, color: cover() }}>{sources()}</Text>
+        <Text style={{ fontSize: 16, fontWeight: "700", color: props.theme.text, numberOfLines: 2, lineHeight: 22 }}>
+          {props.book.title || "未命名文档"}
+        </Text>
+        <Text style={{ color: props.theme.muted, fontSize: 12, numberOfLines: 1 }}>
+          {[props.book.folder, context()].filter(Boolean).join("  ·  ")}
+        </Text>
+      </View>
+      <Text style={{ fontSize: 20, color: props.theme.muted }}>›</Text>
+    </Button>
+  );
+}
+
+function Today(props: {
+  theme: Theme; state: State; refresh: () => void; signIn: () => void; online: () => void;
+  filter: TodayFilter; select: (filter: TodayFilter) => void;
+  discover: () => void; open: (id: string) => void;
+}) {
+  const books = () => props.state.today?.items ?? [];
+  const visible = () => {
+    const key = props.filter.key;
+    return key === "all" ? books() : books().filter((book) => book[key]).sort((a, b) => a[key] - b[key]);
+  };
+  return (
+    <Scroll style={{ flex: 1 }} contentStyle={{ alignItems: "center" }}>
+      <View style={{ width: "100%", maxWidth: 680, padding: 14, gap: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 3 }}>
+          <Heading theme={props.theme}>Today</Heading>
+          <Text style={{ flex: 1, fontSize: 13, color: props.theme.muted }}>{props.state.today?.date ?? ""}</Text>
+          <SearchLink theme={props.theme} label="刷新" press={props.refresh}
+            disabled={!props.state.today && !props.state.todayError} />
+        </View>
+        <If when={props.state.todayError}>
+          <TextNotice theme={props.theme} error={!props.state.loginRequired}>{props.state.todayError!}</TextNotice>
+          <If when={props.state.loginRequired} else={<Action theme={props.theme} label="网页发现" onPress={props.online} />}>
+            <Action theme={props.theme} primary label="登录实例" onPress={props.signIn} />
+          </If>
+        </If>
+        <If when={!props.state.today && !props.state.todayError}>
+          <TextNotice theme={props.theme}>正在加载每日推荐…</TextNotice>
+        </If>
+        <If when={props.state.today}>
+          <View style={{ flexDirection: "row", backgroundColor: props.theme.panel, padding: 3, borderRadius: 11 }}>
+            {todayFilters.map((option) => (
+              <Button accessibilityLabel={option.label} onPress={() => props.select(option)}
+                selected={option.key === props.filter.key} selectedStyle={{ backgroundColor: props.theme.accent }}
+                style={{ flex: 1, minHeight: 44, borderRadius: 8, alignItems: "center", justifyContent: "center" }}>
+                <Text style={{ fontSize: 13, fontWeight: "600",
+                  color: option.key === props.filter.key ? props.theme.onAccent : props.theme.muted }}>
+                  {option.label + (option.key === "all" ? " " + books().length : "")}
+                </Text>
+              </Button>
+            ))}
+          </View>
+          <If when={props.state.today?.notice}>
+            <TextNotice theme={props.theme} error>{props.state.today!.notice}</TextNotice>
+          </If>
+          <If when={!visible().length && !props.state.today?.notice}>
+            <TextNotice theme={props.theme}>{props.filter.empty}</TextNotice>
+            <Action label="前往发现" theme={props.theme} onPress={props.discover} />
+          </If>
+          <Each of={visible()} key={(book) => book.document}>
+            {(book) => <TodayCard book={book()} theme={props.theme} ink={props.state.ink} filter={props.filter}
+              busy={!!props.state.opening} open={() => props.open(book().document)} />}
+          </Each>
+        </If>
+      </View>
+    </Scroll>
+  );
+}
+
+function Discover(props: {
+  theme: Theme; state: State; query: string; setQuery: (text: string) => void;
+  search: (params: SearchRequest) => void; page: (page: number) => void;
+  signIn: () => void; online: () => void; settings: () => void; open: (id: string) => void;
+}) {
+  let scroll: ScrollRef;
+  const filters = signal<SearchFilters>(props.state.searchParams ?? {});
+  const options = signal<SearchOptions | undefined>(undefined);
+  const panel = signal<"filters" | "help" | "">("");
+  const filterError = signal("");
+  const count = () => Object.entries(filters()).filter(([key, value]) => key !== "query" && value).length;
+  const items = () => props.state.searchLoading ? [] : props.state.searchItems ?? [];
+  const number = (index: number) => props.state.searchPageSize
+    ? ((props.state.searchPage ?? 1) - 1) * props.state.searchPageSize + index + 1 : 0;
+  const toTop = () => {
+    Keyboard.dismiss();
+    panel.set("");
+    scroll.scrollTo({ y: 0, animated: false });
+  };
+  const submit = () => {
+    if (props.state.searchLoading) return;
+    const { after, before } = filters();
+    if ([after, before].some((date) => date && !/^\d{4}(-\d{2}){0,2}$/.test(date))) {
+      panel.set("filters");
+      filterError.set("日期请填写年份、年-月或年-月-日，例如 2025-03。");
+      return;
+    }
+    toTop();
+    props.search({ ...filters(), query: props.query.trim() });
+  };
+  const openFilters = async () => {
+    Keyboard.dismiss();
+    panel.set(panel() === "filters" ? "" : "filters");
+    if (!panel() || options()) return;
+    filterError.set("");
+    try {
+      options.set(await host.call<SearchOptions>("novels.searchOptions"));
+    } catch (error) {
+      filterError.set(error instanceof Error ? error.message : "无法获取筛选条件。");
+    }
+  };
+  const reset = () => {
+    toTop();
+    filters.set({});
+    filterError.set("");
+    props.setQuery("");
+    props.search({ query: "" });
+  };
+  return (
+    <View style={{ flex: 1 }}>
+      <Scroll ref={(node) => { scroll = node; }} style={{ flex: 1 }} contentStyle={{ alignItems: "center" }}
+        keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        <View style={{ width: "100%", maxWidth: 680, paddingHorizontal: 10, paddingVertical: 6, gap: 8 }}>
+          <If when={!props.state.searchPage}>
+            <Text role="header" style={{ fontSize: 21, fontWeight: "700", color: props.theme.text, padding: 6 }}>搜索文库</Text>
+          </If>
+          <View style={{ backgroundColor: props.theme.chrome, borderWidth: 1, borderColor: props.theme.border, borderRadius: 11 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", padding: 4, paddingLeft: 11, gap: 7 }}>
+              <Image src={searchIcon} style={{ width: 19, height: 19, tintColor: props.theme.muted }} />
+              <Input accessibilityLabel="搜索书库" placeholder="搜索书名、作者或正文" value={props.query}
+                onChange={({ value }) => props.setQuery(value)} onSubmit={submit} returnKeyType="search"
+                maxLength={4096} autoCapitalize="none" autoCorrect={false}
+                style={{ flex: 1, minWidth: 0, minHeight: 48, fontSize: 15, color: props.theme.text,
+                  placeholderColor: props.theme.muted, backgroundColor: props.theme.chrome }} />
+              <Action label="搜索" minWidth={68} theme={props.theme} primary onPress={submit} disabled={props.state.searchLoading} />
+            </View>
+            <View style={{ borderTopWidth: 1, borderTopColor: props.theme.border, flexDirection: "row",
+              alignItems: "center", justifyContent: "space-between", paddingHorizontal: 5 }}>
+              <Button accessibilityLabel="筛选与排序" expanded={panel() === "filters"} onPress={openFilters}
+                activeStyle={{ backgroundColor: props.theme.pressed }}
+                style={{ flexDirection: "row", gap: 3, paddingHorizontal: 4, minHeight: 44, alignItems: "center" }}>
+                <Image src={filterIcon} style={{ width: 16, height: 16, tintColor: props.theme.accent }} />
+                <Text style={{ fontSize: 13, fontWeight: "600", color: props.theme.accent }}>
+                  {"筛选与排序" + (count() ? " · " + count() : "")}
+                </Text>
+                <Text style={{ color: props.theme.accent, fontSize: 10 }}>{panel() === "filters" ? "▲" : "▼"}</Text>
+              </Button>
+              <SearchLink theme={props.theme} label="语法帮助" press={() => panel.set(panel() === "help" ? "" : "help")} />
+              <SearchLink theme={props.theme} label="清空" press={reset} disabled={props.state.searchLoading} />
+              <SearchLink theme={props.theme} label="网页发现 ↗" press={props.online} />
+            </View>
+            <If when={panel() === "filters"}>
+              <If when={filterError() || !options()}>
+                <View style={{ paddingHorizontal: 14, paddingBottom: 12 }}>
+                  <TextNotice theme={props.theme} error={!!filterError()}>{filterError() || "正在读取筛选条件…"}</TextNotice>
+                </View>
+              </If>
+              <If when={options()}>
+                <SearchFields theme={props.theme} options={options()!} filters={filters()} submit={submit}
+                  change={(value) => { filters.set(value); filterError.set(""); }}
+                  loading={!!props.state.searchLoading} settings={props.settings} />
+              </If>
+            </If>
+            <If when={panel() === "help"}>
+              <View style={{ paddingHorizontal: 14, paddingBottom: 14 }}>
+                <TextNotice theme={props.theme}>{"苹果 香蕉　同时包含两个词\n苹果 OR 香蕉　包含任意一个词\n苹果 -香蕉　包含苹果，排除香蕉\n\"机器学习\"　按完整短语匹配\ntitle:三体　只搜索标题\ncomput*　匹配以 comput 开头的词"}</TextNotice>
+              </View>
+            </If>
+          </View>
+          <If when={props.state.loginRequired}>
+            <Action label="登录实例" theme={props.theme} onPress={props.signIn} primary />
+          </If>
+          <If when={props.state.searchLoading}>
+            <TextNotice theme={props.theme}>正在搜索…</TextNotice>
+          </If>
+          <If when={props.state.searchError}>
+            <TextNotice theme={props.theme} error>{props.state.searchError ?? ""}</TextNotice>
+          </If>
+          <If when={props.state.searchPage && !props.state.searchLoading}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 3 }}>
+              <Text accessibilityLiveRegion="polite" style={{ fontSize: 13, fontWeight: "700", color: props.theme.text }}>
+                {(props.state.searchTotal ?? -1) < 0 ? "本页 " + items().length + " 条" : "共 " + props.state.searchTotal + " 条结果"}
+              </Text>
+              <Text style={{ flex: 1, fontSize: 12, color: props.theme.muted, numberOfLines: 1 }}>
+                {props.state.searchParams?.query || "按筛选条件搜索"}
+              </Text>
+              <If when={!!items().length && !!props.state.searchPageSize && (props.state.searchNext || (props.state.searchPage ?? 1) > 1)}>
+                <Text style={{ fontSize: 12, color: props.theme.muted }}>
+                  {"第 " + number(0) + "–" + number(items().length - 1) + " 条"}
+                </Text>
+              </If>
+            </View>
+            <If when={!items().length}>
+              <TextNotice theme={props.theme}>
+                {(props.state.searchTotal ?? 0) > 0 ? "这一页没有更多结果，请返回前面的页码。" : "没有找到匹配的书目。试试更短的关键词，或放宽筛选条件。"}
+              </TextNotice>
+            </If>
+          </If>
+          <Each of={items()} key={(item) => item.key}>
+            {(item, index) => (
+              <SearchResult theme={props.theme} item={item()} number={number(index())} ink={props.state.ink}
+                term={props.state.searchParams?.query ?? ""} busy={!!props.state.opening || !!props.state.searchLoading}
+                open={() => props.open(item().document || item().preview)} />
+            )}
+          </Each>
+        </View>
+      </Scroll>
+      <If when={props.state.searchNext || (props.state.searchPage ?? 1) > 1}>
+        <SearchPager theme={props.theme} state={props.state} page={(page) => { toTop(); props.page(page); }} />
       </If>
-      <If when={props.state.searchSubmitted && !props.state.searchLoading && !props.state.searchError && !props.state.searchItems?.length}>
-        <TextNotice theme={props.theme}>没有找到匹配的书目。</TextNotice>
-      </If>
-      <Each of={props.state.searchItems ?? []} key={(item) => item.key}>
-        {(item) => (
-          <Entry theme={props.theme} title={item().title}
-            detail={[item().format.toUpperCase(), item().preview ? "仅在线预览" : item().document ? "" : "此书目不可在 App 内打开",
-              item().snippet].filter(Boolean).join(" · ")}
-            disabled={!!props.state.opening || (!item().document && !item().preview)}
-            onPress={() => props.open(item().document || item().preview)} />
-        )}
-      </Each>
-      <If when={props.state.searchMore}>
-        <Action label="加载更多结果" theme={props.theme} onPress={props.more} disabled={props.state.searchLoading} />
-      </If>
-    </Page>
+    </View>
   );
 }
 
@@ -276,7 +746,7 @@ function FileList(props: {
         </If>
         <Each of={props.state.directoryItems ?? []} key={(item) => item.path + "|" + item.name}>
           {(item) => (
-            <Entry theme={props.theme} title={item().name}
+            <Entry theme={props.theme} title={item().name} icon={item().kind === "directory" ? filesIcon : undefined}
               detail={item().unavailable || (item().kind === "directory" ? "文件夹" : item().supported ?
                 item().format.toUpperCase() : "此文件暂不支持阅读")}
               disabled={!!item().unavailable || (item().kind === "file" && (!item().supported || !!props.state.opening))}
@@ -341,6 +811,10 @@ function ShelfTilePreview(props: { theme: Theme; tile: ShelfPreview }) {
   );
 }
 
+function localShelfEntry(entry: ShelfEntry) {
+  return entry.kind === "group" || entry.downloaded;
+}
+
 function Bookshelf(props: {
   theme: Theme;
   ink: boolean;
@@ -357,10 +831,13 @@ function Bookshelf(props: {
   onGroupMenu: () => void;
   onItemMenu: (entry: ShelfEntry) => void;
   onOpenBook: (id: string) => void;
+  signIn: () => void;
   onAnalysis: () => void;
   onDiscover: () => void;
 }) {
-  const entries = () => props.state.shelfEntries ?? [];
+  const allEntries = () => props.state.shelfEntries ?? [];
+  const entries = () => props.editMode ? allEntries().filter(localShelfEntry) : allEntries();
+  const canEdit = () => allEntries().some(localShelfEntry);
   const inSubgroup = () => !!(props.state.shelfGroupId ?? "");
   const totalSelected = () => props.selectedGroups.length + props.selectedItems.length;
   const allSelected = () => entries().length > 0 && totalSelected() === entries().length;
@@ -368,11 +845,12 @@ function Bookshelf(props: {
     ? props.selectedGroups.includes(entry.id)
     : props.selectedItems.includes(entry.key);
   const coverSubtitle = (entry: Extract<ShelfEntry, { kind: "book" }>) => {
+    if (!entry.downloaded) return entry.format === "FOLDER" ? "点开选书" : "点击下载";
     if (entry.progress >= 0) {
       const pct = "已读" + entry.progress.toFixed(1) + "%";
       return entry.bookCount > 1 ? pct + " · " + entry.bookCount + "本" : pct;
     }
-    return entry.bookCount > 1 ? "共" + entry.bookCount + "本" : "未读";
+    return entry.bookCount > 1 ? "共" + entry.bookCount + "本" : entry.opened > 0 ? "继续阅读" : "未读";
   };
 
   return (
@@ -388,7 +866,7 @@ function Bookshelf(props: {
               </Text>
             </Button>
             <Text style={{ fontSize: 17, fontWeight: "700", color: props.theme.text }}>
-              {totalSelected() > 0 ? "已选 " + totalSelected() + " 项" : "选择书籍"}
+              {totalSelected() > 0 ? "已选 " + totalSelected() + " 项" : "编辑本机书架"}
             </Text>
             <Button accessibilityLabel="完成" onPress={props.onToggleEdit}
               style={{ paddingHorizontal: 6, paddingVertical: 8 }}>
@@ -470,7 +948,7 @@ function Bookshelf(props: {
                   backgroundColor: props.theme.panel, borderWidth: 1, borderColor: props.theme.border,
                 }}>
                 <Text style={{ fontSize: 12, color: props.theme.muted }}>
-                  {"累计打开 " + (props.state.readingTotal ?? 0) + " 次 · 共 " + (props.state.shelfTotalBooks ?? 0) + " 本 ▸"}
+                  {"累计打开 " + (props.state.readingTotal ?? 0) + " 次 · 共 " + (props.state.shelfTotalBooks ?? 0) + " 项 ▸"}
                 </Text>
               </Button>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -481,10 +959,10 @@ function Bookshelf(props: {
                 </Button>
                 <View style={{ width: 1, height: 12, backgroundColor: props.theme.border }} />
                 <Button accessibilityLabel="编辑书架" onPress={props.onToggleEdit}
-                  disabled={entries().length === 0} style={{ paddingHorizontal: 4, paddingVertical: 4 }}>
+                  disabled={!canEdit()} style={{ paddingHorizontal: 4, paddingVertical: 4 }}>
                   <Text style={{
                     fontSize: 13.5, fontWeight: "600",
-                    color: entries().length === 0 ? props.theme.disabled : props.theme.text,
+                    color: canEdit() ? props.theme.text : props.theme.disabled,
                   }}>编辑</Text>
                 </Button>
               </View>
@@ -492,20 +970,32 @@ function Bookshelf(props: {
           </View>
         </If>
 
-        <If when={!props.state.shelfError} else={<TextNotice theme={props.theme} error>无法读取下载书目。</TextNotice>}>
-          <If when={entries().length === 0}>
+        <If when={props.state.shelfError}>
+          <TextNotice theme={props.theme} error>无法读取下载书目。</TextNotice>
+        </If>
+        <If when={!inSubgroup() && !props.editMode && !!props.state.shelfNotice}>
+          <TextNotice theme={props.theme}>{props.state.shelfNotice!}</TextNotice>
+          <If when={props.state.loginRequired}>
+            <Action label="登录实例" theme={props.theme} onPress={props.signIn} />
+          </If>
+        </If>
+        <If when={entries().length > 0 || !props.state.shelfError}>
+          <If when={entries().length === 0 && props.state.shelfLoading}>
+            <TextNotice theme={props.theme}>正在加载账号收藏…</TextNotice>
+          </If>
+          <If when={entries().length === 0 && !props.state.shelfLoading}>
             <View style={{
               alignItems: "center", padding: 24, paddingVertical: 34, gap: 14, borderRadius: 12,
               borderWidth: 1, borderColor: props.theme.border, backgroundColor: props.theme.panel,
             }}>
-              <Image src={shelfIcon} style={{ width: 32, height: 32, tintColor: props.theme.accent }} />
+              <Image src={inSubgroup() ? filesIcon : shelfIcon} style={{ width: 32, height: 32, tintColor: props.theme.accent }} />
               <Text style={{ fontSize: 18, fontWeight: "700", color: props.theme.text }}>
                 {inSubgroup() ? "此文件夹还是空的" : "书架还是空的"}
               </Text>
               <Text style={{ fontSize: 14, color: props.theme.muted, textAlign: "center" }}>
                 {inSubgroup()
                   ? "长按任意书目或使用书架「编辑 → 移动至」把书籍放入此文件夹，也可在此新建子分组。"
-                  : "点开一本可下载的书，App 会保存原件并打开。"}
+                  : "这里会显示本机下载和账号收藏。点开在线书目即可下载阅读。"}
               </Text>
               <If when={!inSubgroup()} else={
                 <Action label="在此新建子分组" theme={props.theme} onPress={props.onCreateGroup} />
@@ -521,17 +1011,17 @@ function Bookshelf(props: {
                 {(entry) => {
                   const selected = () => isSelected(entry());
                   return (
-                    <Button
+                    <View role="button" accessible
                       accessibilityLabel={entry().kind === "group"
                         ? (entry() as Extract<ShelfEntry, { kind: "group" }>).name
-                        : (entry() as Extract<ShelfEntry, { kind: "book" }>).title}
+                        : (entry() as Extract<ShelfEntry, { kind: "book" }>).title + (localShelfEntry(entry()) ? "，已下载" : "，在线")}
                       onPress={() => {
                         if (props.editMode) props.onToggleSelect(entry());
                         else if (entry().kind === "group") props.onOpenGroup((entry() as Extract<ShelfEntry, { kind: "group" }>).id);
                         else props.onOpenBook((entry() as Extract<ShelfEntry, { kind: "book" }>).openBookId);
                       }}
                       onLongPress={() => {
-                        if (!props.editMode) props.onItemMenu(entry());
+                        if (!props.editMode && localShelfEntry(entry())) props.onItemMenu(entry());
                       }}
                       activeStyle={{ opacity: 0.82 }}
                       style={{ gap: 7 }}
@@ -558,24 +1048,25 @@ function Bookshelf(props: {
                                       </Text>
                                     </View>
                                   </If>
-                                  <If when={b().bookCount > 1}>
-                                    <View style={{
-                                      paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 4,
-                                      backgroundColor: props.theme.panel, borderWidth: 1, borderColor: props.theme.border,
-                                    }}>
-                                      <Text style={{ fontSize: 8.5, color: props.theme.muted }}>{b().bookCount + "本"}</Text>
-                                    </View>
-                                  </If>
+                                  <View style={{
+                                    paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4,
+                                    backgroundColor: b().downloaded ? props.theme.accent : props.theme.panel,
+                                    borderWidth: 1, borderColor: b().downloaded ? props.theme.accent : props.theme.border,
+                                  }}>
+                                    <Text style={{ fontSize: 10, fontWeight: "600", color: b().downloaded ? props.theme.onAccent : props.theme.muted }}>
+                                      {b().downloaded ? "已下载" : "在线"}
+                                    </Text>
+                                  </View>
                                 </View>
                                 <Text style={{ fontSize: 12.5, lineHeight: 16.5, fontWeight: "700", color: props.theme.text, numberOfLines: 2 }}>
-                                  {b().folderName}
+                                  {b().bookCount > 1 ? b().folderName : b().title}
                                 </Text>
                                 <Text style={{ fontSize: 10.5, lineHeight: 14, color: props.theme.muted, numberOfLines: 3 }}>
-                                  {b().lastFileName}
+                                  {b().bookCount > 1 ? b().lastFileName : b().folderName}
                                 </Text>
                               </View>
                               <Text style={{ fontSize: 10, color: props.theme.muted, textAlign: "center", numberOfLines: 1 }}>
-                                {"-" + b().format + "-"}
+                                {b().format === "FOLDER" ? "文件夹" : "-" + b().format + "-"}
                               </Text>
                               <If when={props.editMode}>
                                 <View style={{
@@ -654,7 +1145,7 @@ function Bookshelf(props: {
                             : coverSubtitle(entry() as Extract<ShelfEntry, { kind: "book" }>)}
                         </Text>
                       </View>
-                    </Button>
+                    </View>
                   );
                 }}
               </Each>
@@ -666,16 +1157,112 @@ function Bookshelf(props: {
   );
 }
 
-function HistoryPage(props: {
-  theme: Theme; books: Book[]; error: boolean;
-  discover: () => void; open: (id: string) => void; manage: (id: string) => void;
+function searchDescription(params: SearchRequest) {
+  const sort = searchSorts.find((item) => item.value === params.sort)?.title;
+  return [
+    params.dir, params.after && params.after + " 起", params.before && params.before + " 前",
+    sort && sort + (params.ascending ? "升序" : "降序"),
+  ].filter(Boolean).join(" · ");
+}
+
+function SearchHistory(props: {
+  theme: Theme; state: State; signIn: () => void; replay: (params: SearchRequest) => void;
 }) {
+  const records = signal<PastSearch[]>([]);
+  const cursor = signal("");
+  const enabled = signal(true);
+  const loading = signal(false);
+  const error = signal("");
+  const load = async () => {
+    if (loading()) return;
+    loading.set(true);
+    error.set("");
+    try {
+      const page = await host.call<SearchHistoryPage>("novels.searchHistory", cursor());
+      records.set([...records(), ...page.items]);
+      cursor.set(page.cursor);
+      enabled.set(page.enabled);
+    } catch (cause) {
+      error.set(cause instanceof Error ? cause.message : "无法读取搜索历史。");
+    } finally {
+      loading.set(false);
+    }
+  };
+  load();
+  return (
+    <View style={{ gap: 10 }}>
+      <If when={!enabled()}>
+        <TextNotice theme={props.theme}>账号已暂停记录新搜索。</TextNotice>
+      </If>
+      <If when={!loading() && !error() && !records().length}>
+        <TextNotice theme={props.theme}>当前账号还没有搜索记录。</TextNotice>
+      </If>
+      <If when={records().length > 0 && !props.state.loginRequired}>
+        <TextNotice theme={props.theme}>当前账号的搜索记录，点按可重新搜索。</TextNotice>
+        <Each of={records()} key={(item) => item.id}>
+          {(item) => (
+            <Entry theme={props.theme}
+              title={item().params.query || searchDescription(item().params) || "按筛选条件搜索"}
+              detail={[item().params.query && searchDescription(item().params),
+                formatDate(item().time) + " · " + item().total + " 条结果"].filter(Boolean).join("\n")}
+              disabled={props.state.searchLoading} onPress={() => props.replay(item().params)} />
+          )}
+        </Each>
+      </If>
+      <If when={loading()}>
+        <TextNotice theme={props.theme}>正在加载搜索历史…</TextNotice>
+      </If>
+      <If when={error()}>
+        <TextNotice theme={props.theme} error={!props.state.loginRequired}>{error()}</TextNotice>
+        <If when={props.state.loginRequired} else={<Action theme={props.theme} label="重试" onPress={load} />}>
+          <Action theme={props.theme} primary label="登录实例" onPress={props.signIn} />
+        </If>
+      </If>
+      <If when={!!cursor() && !loading() && !error()}>
+        <Action theme={props.theme} label="加载更早的搜索" onPress={load} />
+      </If>
+    </View>
+  );
+}
+
+function HistoryPage(props: {
+  theme: Theme; state: State; navigate: (page: Tab | MorePage) => void;
+  web: (target: string) => void; replay: (params: SearchRequest) => void;
+  open: (id: string) => void; manage: (id: string) => void;
+}) {
+  const searching = () => props.state.screen === "search_history";
+  const books = () => props.state.history ?? [];
   return (
     <Page>
-      <Heading theme={props.theme}>阅读历史</Heading>
-      <TextNotice theme={props.theme}>此设备的阅读记录</TextNotice>
-      <If when={!props.error} else={<TextNotice theme={props.theme} error>无法读取下载书目。</TextNotice>}>
-        <If when={props.books.length === 0}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 44 }}>
+        <Heading theme={props.theme}>历史</Heading>
+        <If when={searching() && !!props.state.address}>
+          <SearchLink theme={props.theme} label="网页管理" press={() => props.web("searchHistory")} />
+        </If>
+      </View>
+      <View style={{ flexDirection: "row", backgroundColor: props.theme.panel, padding: 3, borderRadius: 11 }}>
+        {["阅读历史", "搜索历史"].map((label, index) => (
+          <Button accessibilityLabel={label} selected={searching() === (index === 1)}
+            selectedStyle={{ backgroundColor: props.theme.accent }}
+            onPress={() => { if (searching() !== (index === 1)) props.navigate(index ? "search_history" : "history"); }}
+            style={{ flex: 1, minHeight: 44, borderRadius: 8, alignItems: "center", justifyContent: "center" }}>
+            <Text style={{ fontSize: 15, fontWeight: "600",
+              color: searching() === (index === 1) ? props.theme.onAccent : props.theme.muted }}>{label}</Text>
+          </Button>
+        ))}
+      </View>
+      <If when={searching()}>
+        <If when={props.state.address} else={
+          <Action theme={props.theme} label="连接实例" onPress={() => props.navigate("settings")} />
+        }>
+          <SearchHistory theme={props.theme} state={props.state} signIn={() => props.web("signIn")} replay={props.replay} />
+        </If>
+      </If>
+      <If when={!searching() && props.state.shelfError}>
+        <TextNotice theme={props.theme} error>无法读取下载书目。</TextNotice>
+      </If>
+      <If when={!searching() && !props.state.shelfError}>
+        <If when={books().length === 0} else={<TextNotice theme={props.theme}>此设备的阅读记录</TextNotice>}>
           <View style={{
             alignItems: "center", padding: 24, paddingVertical: 30, gap: 14, borderRadius: 12,
             borderWidth: 1, borderColor: props.theme.border, backgroundColor: props.theme.panel,
@@ -685,52 +1272,101 @@ function HistoryPage(props: {
             <Text style={{ fontSize: 14, color: props.theme.muted, textAlign: "center" }}>
               打开小说后，阅读记录会显示在这里。
             </Text>
-            <Action label="前往发现" theme={props.theme} onPress={props.discover} />
+            <Action label="前往发现" theme={props.theme} onPress={() => props.navigate("discover")} />
           </View>
         </If>
-        <BookRows theme={props.theme} books={props.books} history open={props.open} manage={props.manage} />
+        <BookRows theme={props.theme} books={books()} history open={props.open} manage={props.manage} />
       </If>
     </Page>
   );
 }
 
-function More(props: { theme: Theme; words: () => void; analysis: () => void; settings: () => void;
+function More(props: { theme: Theme; words: () => void; navigate: (page: MorePage) => void;
                        online: () => void; account: () => void }) {
   return (
     <Page>
       <Heading theme={props.theme}>更多</Heading>
-      <Entry theme={props.theme} title="词库" onPress={props.words} />
-      <Entry theme={props.theme} title="阅读分析" onPress={props.analysis} />
-      <Entry theme={props.theme} title="设置" onPress={props.settings} />
-      <Entry theme={props.theme} title="在线功能" detail="账号书架、历史、分享和在线阅读" onPress={props.online} />
-      <Entry theme={props.theme} title="实例账号" onPress={props.account} />
+      <Entry theme={props.theme} icon={filesIcon} title="文件" detail="按目录浏览文库" onPress={() => props.navigate("files")} />
+      <Entry theme={props.theme} icon={historyIcon} title="历史" detail="本机阅读和账号搜索记录" onPress={() => props.navigate("history")} />
+      <Entry theme={props.theme} icon={searchIcon} title="词库" onPress={props.words} />
+      <Entry theme={props.theme} icon={analysisIcon} title="阅读分析" detail="阅读时长、次数和书架统计" onPress={() => props.navigate("analysis")} />
+      <Entry theme={props.theme} icon={filterIcon} title="设置" onPress={() => props.navigate("settings")} />
+      <Entry theme={props.theme} icon={onlineIcon} title="在线功能" detail="账号书架、历史、分享和在线阅读" onPress={props.online} />
+      <Entry theme={props.theme} icon={accountIcon} title="实例账号" onPress={props.account} />
     </Page>
   );
 }
 
-function Analysis(props: {
-  theme: Theme; state: State; showShelf: () => void; open: (id: string) => void;
-}) {
-  const latest = () => props.state.history?.[0];
+function readingDuration(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes >= 60) return Math.floor(minutes / 60) + " 小时 " + minutes % 60 + " 分";
+  return (minutes ? minutes + " 分 " : "") + seconds % 60 + " 秒";
+}
+
+function Analysis(props: { theme: Theme; state: State }) {
+  const downloads = () => props.state.downloadTotal ?? 0;
+  const opened = () => props.state.openedDownloads ?? 0;
+  const shelfCount = () => props.state.shelfError ? "—" : props.state.shelfLoading
+    ? "统计中…" : (props.state.shelfTotalBooks ?? 0) + " 本";
   return (
     <Page>
       <Heading theme={props.theme}>阅读分析</Heading>
-      <TextNotice theme={props.theme}>统计此设备上的成功打开次数。</TextNotice>
       <View style={{
-        gap: 6, padding: 13, borderWidth: 1, borderRadius: 9, borderColor: props.theme.border,
-        backgroundColor: props.theme.chrome,
+        padding: 18, gap: 17, borderWidth: 1, borderRadius: 14,
+        borderColor: props.theme.border, backgroundColor: props.theme.chrome,
       }}>
-        <Text style={{ fontSize: 15, fontWeight: "600", color: props.theme.text }}>阅读次数</Text>
-        <Text style={{ fontSize: 25, fontWeight: "700", color: props.theme.accent }}>{props.state.readingTotal ?? 0}</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ flex: 1, gap: 6 }}>
+            <Text style={{ fontSize: 15, color: props.theme.muted }}>累计阅读时长</Text>
+            <Text style={{ fontSize: 29, fontWeight: "700", color: props.theme.accent }}>
+              {readingDuration(props.state.readingSeconds ?? 0)}
+            </Text>
+          </View>
+          <Image src={hills} style={{ width: 65, height: 52, tintColor: props.theme.accent }} />
+        </View>
+        <View style={{ height: 1, backgroundColor: props.theme.border }} />
+        <View style={{ flexDirection: "row", gap: 17 }}>
+          <View style={{ flex: 1, gap: 6 }}>
+            <Text style={{ fontSize: 14, color: props.theme.muted }}>阅读次数</Text>
+            <Text style={{ fontSize: 22, fontWeight: "700", color: props.theme.text }}>
+              {(props.state.readingTotal ?? 0) + " 次"}
+            </Text>
+          </View>
+          <View style={{ width: 1, backgroundColor: props.theme.border }} />
+          <View style={{ flex: 1, gap: 6 }}>
+            <Text style={{ fontSize: 14, color: props.theme.muted }}>书架本数</Text>
+            <Text style={{ fontSize: 22, fontWeight: "700", color: props.theme.text }}>{shelfCount()}</Text>
+          </View>
+        </View>
       </View>
-      <Text style={{ fontSize: 15, fontWeight: "600", color: props.theme.text }}>最近阅读</Text>
-      <If when={latest()} else={<TextNotice theme={props.theme}>还没有可继续阅读的书目。</TextNotice>}>
-        {(book) => <Entry theme={props.theme} title={book().name} detail={formatDate(book().opened)}
-          onPress={() => props.open(book().id)} />}
+      <If when={!props.state.shelfError} else={<TextNotice theme={props.theme} error>无法读取本机书架。</TextNotice>}>
+        <View style={{
+          padding: 17, gap: 12, borderWidth: 1, borderRadius: 14,
+          borderColor: props.theme.border, backgroundColor: props.theme.chrome,
+        }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Text style={{ fontSize: 16, fontWeight: "600", color: props.theme.text }}>本机下载</Text>
+            <Text style={{ fontSize: 17, fontWeight: "700", color: props.theme.text }}>{downloads() + " 本"}</Text>
+          </View>
+          <If when={downloads() > 0}>
+            <View style={{ flexDirection: "row", height: 9, borderRadius: 5, backgroundColor: props.theme.selected }}>
+              <View style={{ flex: opened(), borderRadius: 5, backgroundColor: props.theme.accent }} />
+              <View style={{ flex: downloads() - opened() }} />
+            </View>
+            <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+              <Text style={{ fontSize: 14, color: props.theme.accent }}>{"已打开 " + opened() + " 本"}</Text>
+              <Text style={{ fontSize: 14, color: props.theme.muted }}>{"未打开 " + (downloads() - opened()) + " 本"}</Text>
+            </View>
+          </If>
+        </View>
+        <If when={!props.state.shelfLoading}>
+          <TextNotice theme={props.theme}>{props.state.localShelfOnly
+            ? "未连接账号书架，书架本数仅统计本机下载。"
+            : "书架按本机下载和账号收藏去重统计。" + (props.state.shelfFolders
+              ? "另有 " + props.state.shelfFolders + " 个收藏文件夹。" : "")}</TextNotice>
+        </If>
       </If>
-      <Entry theme={props.theme} title="已下载书目"
-        detail={props.state.shelfError ? "无法读取书架" : (props.state.downloadTotal ?? 0) + " 本 · 查看书架"}
-        onPress={props.showShelf} />
+      <TextNotice theme={props.theme}>次数按本机成功打开书籍统计。时长只累计应用内阅读器在前台显示正文的时间。</TextNotice>
     </Page>
   );
 }
@@ -824,12 +1460,14 @@ function Settings(props: {
 function App() {
   const state = signal(host.params as unknown as State);
   host.on<State>("novels.state", state.set);
-  const query = signal(state().searchQuery ?? "");
+  const query = signal(state().searchParams?.query ?? "");
+  const todayFilter = signal<TodayFilter>(todayFilters[0]);
   let address = state().address;
   effect(() => {
     if (state().address !== address) {
       address = state().address;
-      query.set(state().searchQuery ?? "");
+      query.set(state().searchParams?.query ?? "");
+      todayFilter.set(todayFilters[0]);
     }
   });
   const commandError = signal("");
@@ -857,19 +1495,16 @@ function App() {
       return undefined;
     }
   }
-  const navigate = (tab: Tab | "analysis" | "settings" | "cancelSettings") => call("novels.navigate", tab);
+  const navigate = (page: Tab | MorePage | "cancelSettings") => call("novels.navigate", page);
   const web = (destination: string) => call("novels.web", destination);
   const theme = () => state().ink ? ink : color;
   const isText = () => state().screen === "text";
   const isWeb = () => state().screen === "web";
   const isDiscover = () => state().screen === "discover";
+  const isToday = () => state().screen === "today";
   const isReading = () => isText() || (isWeb() && state().readingOnline);
   const open = (id: string) => call("novels.openBook", id);
   const manage = (id: string) => call("novels.manageBook", id);
-  const search = () => {
-    Keyboard.dismiss();
-    return call("novels.search", query());
-  };
   const toggleSelectEntry = (entry: ShelfEntry) => {
     if (entry.kind === "group") {
       const cur = selectedGroups();
@@ -880,7 +1515,7 @@ function App() {
     }
   };
   const selectAllShelf = () => {
-    const entries = state().shelfEntries ?? [];
+    const entries = (state().shelfEntries ?? []).filter(localShelfEntry);
     const total = selectedGroups().length + selectedItems().length;
     if (total === entries.length) {
       selectedGroups.set([]);
@@ -905,17 +1540,23 @@ function App() {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme().paper }}>
-      <If when={isDiscover() && state().switching}>
+      <If when={(isToday() || isDiscover()) && state().switching}>
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
           <Text accessibilityLiveRegion="polite" style={{ color: theme().text, fontSize: 16 }}>正在连接实例…</Text>
         </View>
       </If>
-      <If when={isDiscover() && !state().switching && !state().address}>
+      <If when={(isToday() || isDiscover()) && !state().switching && !state().address}>
         <Welcome theme={theme()} ink={state().ink} connect={() => navigate("settings")} />
+      </If>
+      <If when={isToday() && !state().switching && !!state().address}>
+        <Today theme={theme()} state={state()} refresh={() => navigate("today")} signIn={() => web("signIn")}
+          filter={todayFilter()} select={todayFilter.set}
+          online={() => web("home")} discover={() => navigate("discover")} open={(id) => call("novels.openDiscovery", id)} />
       </If>
       <If when={isDiscover() && !state().switching && !!state().address}>
         <Discover theme={theme()} state={state()} query={query()} setQuery={query.set}
-          search={search} more={() => call("novels.moreSearch")}
+          search={(params) => call("novels.search", params)} page={(page) => call("novels.searchPage", page)}
+          settings={() => web("searchSettings")}
           signIn={() => web("signIn")} online={() => web("home")} open={(id) => call("novels.openDiscovery", id)} />
       </If>
       <If when={state().screen === "files"}>
@@ -940,18 +1581,18 @@ function App() {
           onGroupMenu={() => call("novels.shelfGroupMenu")}
           onItemMenu={(entry) => call("novels.shelfItemMenu", entry.kind === "group"
             ? { kind: "group", id: entry.id } : { kind: "book", key: entry.key })}
-          onOpenBook={open} onAnalysis={() => navigate("analysis")} onDiscover={() => navigate("discover")} />
+          onOpenBook={open} signIn={() => web("signIn")} onAnalysis={() => navigate("analysis")} onDiscover={() => navigate("discover")} />
       </If>
-      <If when={state().screen === "history"}>
-        <HistoryPage theme={theme()} books={state().history ?? []} error={!!state().shelfError}
-          discover={() => navigate("discover")} open={open} manage={manage} />
+      <If when={state().screen === "history" || state().screen === "search_history"}>
+        <HistoryPage theme={theme()} state={state()} navigate={navigate} web={web}
+          replay={(params) => { query.set(params.query); call("novels.search", params); }} open={open} manage={manage} />
       </If>
       <If when={state().screen === "more"}>
-        <More theme={theme()} words={() => web("words")} analysis={() => navigate("analysis")}
-          online={() => web("online")} account={() => web("account")} settings={() => navigate("settings")} />
+        <More theme={theme()} words={() => web("words")} navigate={navigate}
+          online={() => web("online")} account={() => web("account")} />
       </If>
       <If when={state().screen === "analysis"}>
-        <Analysis theme={theme()} state={state()} showShelf={() => navigate("shelf")} open={open} />
+        <Analysis theme={theme()} state={state()} />
       </If>
       <If when={state().screen === "settings"}>
         <Settings theme={theme()} address={state().address} ink={state().ink} volumePageKeys={state().volumePageKeys}
@@ -978,7 +1619,7 @@ function App() {
               <Button role="tab" accessibilityLabel={tab.title}
                 selected={state().tab === tab.name} onPress={() => navigate(tab.name)}
                 activeStyle={{ backgroundColor: theme().pressed }}
-                selectedStyle={state().ink ? { backgroundColor: theme().selected } : undefined}
+                selectedStyle={{ backgroundColor: theme().selected }}
                 style={{ flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center", gap: 3, borderRadius: 10 }}>
                 <Image src={tab.icon}
                   style={{ width: 22, height: 22, tintColor: state().tab === tab.name ? theme().accent : theme().muted }} />

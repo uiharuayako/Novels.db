@@ -6,6 +6,7 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from webtest import TestApp
 
 from test_webui_integration import (
     book_for,
@@ -42,6 +43,46 @@ def chapter_folder(site):
 def shelf_ids(site, user=None):
     return {item['document_id'] for item in
             site.store.list_bookshelf((user or site.alice)['id'])['items']}
+
+
+def test_bookshelf_api_lists_only_own_saved_metadata(site, chapter_folder):
+    root, _, _, first_id = chapter_folder
+    alice, bob = client_for(site, prefix='/library'), client_for(site, 'bob')
+    TestApp(site.app).get('/api/bookshelf', status=401)
+    book = alice.get('/api/reader/book', {'document_id': first_id}).json['book']
+    folder = alice.get('/api/reader/folder', {'document_id': first_id}).json['shelf']
+    post_json(alice, '/api/bookshelf/add', {'handle': book['openHandle']})
+    post_json(alice, '/api/bookshelf/add', {'handle': folder['openHandle']})
+
+    response = alice.get('/api/bookshelf')
+    assert 'no-store' in response.headers['Cache-Control']
+    assert response.json == {'next_cursor': None, 'items': [
+        {'document_id': folder['documentId'], 'title': root.name,
+         'format': 'folder', 'folder_name': site.books.name},
+        {'document_id': first_id, 'title': site.store.get_document(first_id)['title'],
+         'format': 'txt', 'folder_name': root.name},
+    ]}
+    assert bob.get('/api/bookshelf').json['items'] == []
+    assert not site.store.list_readings(site.alice['id'])['items']
+    post_json(alice, '/api/bookshelf/remove', {'document_id': first_id})
+    assert [row['document_id'] for row in alice.get('/api/bookshelf').json['items']] == [folder['documentId']]
+
+
+def test_bookshelf_api_pages_all_saved_entries(site):
+    client = client_for(site)
+    uid = site.alice['id']
+    ids = []
+    for i in range(101):
+        path = site.books / f'volume-{i}.txt'
+        ref = site.store.register_document('library', path.as_uri(), str(path), title=path.name, format='txt')
+        site.store.add_to_shelf(uid, ref['id'])
+        ids.append(ref['id'])
+    first = client.get('/api/bookshelf').json
+    assert first['next_cursor']
+    second = client.get('/api/bookshelf', {'cursor': first['next_cursor']}).json
+    assert second['next_cursor'] is None
+    assert [row['document_id'] for row in first['items'] + second['items']] == ids[::-1]
+    client.get('/api/bookshelf', {'cursor': 'invalid'}, status=400)
 
 
 @pytest.mark.parametrize('entry', ['document_id', 'query'])
@@ -173,6 +214,7 @@ def test_folder_shelf_labels_completed_chapter_progress_and_survives_clearing_it
     chapter = next(item for item in folder['items'] if item['path'] == str(nested))
     post_json(client, '/api/bookshelf/add', {'handle': folder['shelf']['openHandle']})
     post_json(client, '/api/reader/open', {'handle': chapter['openHandle']})
+    assert '清除目录续读' in client.get('/history').text
     post_json(client, '/api/reader/progress/' + chapter['documentId'],
               progress_body(client, chapter, value=100))
 
@@ -183,6 +225,8 @@ def test_folder_shelf_labels_completed_chapter_progress_and_survives_clearing_it
     assert record['progress'] == 100
     card = client.get('/bookshelf').html.select_one('.account-card')
     assert card.select_one('h2').get_text(strip=True) == root.name
+    reader = client.get(card.select_one('.account-actions a')['href'])
+    assert reader.html.select_one('a[aria-label="返回书架"]')['href'] == '/bookshelf'
     assert '上次阅读：' + record['resume_title'] in card.get_text()
     progress = card.select_one('.account-book-progress')
     assert '上次阅读的文件进度' in progress.get_text()

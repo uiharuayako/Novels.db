@@ -34,6 +34,7 @@ final class Transfers {
         Source(URI url, String name, long size) { this(url, name, size, null, null); }
     }
     record Choice(String label, Source source) {}
+    record ShelfFolder(List<Choice> files, boolean truncated) {}
 
     // Only these exception messages are safe to show. Network errors can contain signed URLs.
     static final class Problem extends IOException {
@@ -84,6 +85,24 @@ final class Transfers {
         URI page = Catalog.readerPage(instance, book.origin.document());
         Source source = readerChoices(page, false).get(0).source();
         return source == null ? book : library.rememberFolder(book, source.folder());
+    }
+
+    ShelfFolder shelfFolder(String document) throws IOException, JSONException {
+        JSONObject data = readJson(instance.base.resolve("api/reader/folder?resume=0&folder_id=" + document));
+        String root = data.getString("root");
+        String prefix = root.endsWith("/") ? root : root + "/";
+        JSONArray items = data.getJSONArray("items");
+        List<Choice> files = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            Source source = choice(item).source();
+            if (source == null) continue;
+            String path = item.getString("path");
+            files.add(new Choice(path.startsWith(prefix) ? path.substring(prefix.length()) : source.name(), source));
+        }
+        if (files.isEmpty()) throw new Problem("文件夹里没有可下载的书目。");
+        files.sort(Comparator.comparing(Choice::label, Library.filenameOrder()));
+        return new ShelfFolder(files, data.optBoolean("truncated"));
     }
 
     List<Source> siblings(Library.Book book) throws IOException, JSONException {

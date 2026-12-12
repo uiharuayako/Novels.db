@@ -86,8 +86,8 @@ public final class MainActivity extends Activity implements Browser.Host {
     private boolean readingLayout;
     private boolean downloading;
     private boolean switchingInstance;
-    private enum Screen { DISCOVER, FILES, LEADERBOARD, SHELF, HISTORY, MORE, ANALYSIS, WEB, TEXT }
-    private Screen screen = Screen.DISCOVER;
+    private enum Screen { TODAY, DISCOVER, FILES, LEADERBOARD, SHELF, HISTORY, SEARCH_HISTORY, MORE, ANALYSIS, WEB, TEXT }
+    private Screen screen = Screen.TODAY;
     private Screen readerReturn = Screen.SHELF;
     private Screen webReturn = Screen.MORE;
     private int leaderboardHistoryStart;
@@ -103,22 +103,24 @@ public final class MainActivity extends Activity implements Browser.Host {
     private boolean signingIn;
     private record OnlineRead(Library.Book book, URI page) {}
     private OnlineRead webRead;
-    private OnlineRead watchedWebRead;
+    private boolean resumed;
     private ReadingLog reading;
     private ShelfGroups shelfGroups;
     private String currentShelfGroupId;
     private List<Library.Book> shelfBooks = Collections.emptyList();
+    private Map<Library.Origin, Catalog.ShelfBook> accountShelf = Collections.emptyMap();
+    private boolean shelfLoading;
+    private String shelfNotice = "";
     private boolean shelfError;
     private boolean recoveringFolders;
 
-    private String searchQuery = "";
-    private String searchId = "";
-    private int nextSearchPage;
+    private Map<String, Object> today;
+    private String todayError = "";
+    private Map<String, String> searchParams = Collections.emptyMap();
+    private Catalog.SearchPage searchPage;
     private int searchVersion;
     private boolean searchLoading;
-    private boolean searchSubmitted;
     private String searchError = "";
-    private List<Map<String, Object>> searchItems = new ArrayList<>();
 
     private String directoryPath = "";
     private int directoryVersion;
@@ -226,7 +228,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
-        String initial = prefs.getString("tab", prefs.getBoolean("offline", false) ? "shelf" : "discover");
+        String initial = prefs.getString("tab", prefs.getBoolean("offline", false) ? "shelf" : "today");
         navigate(initial);
         if (screen == Screen.DISCOVER && instance != null) checkSession();
         shell.setParams(shellState());
@@ -284,12 +286,61 @@ public final class MainActivity extends Activity implements Browser.Host {
             if (data instanceof String destination) openWebTool(destination);
             reply.resolve(null);
         });
+        for (String command : new String[]{"novels.searchOptions", "novels.searchHistory"}) {
+            shell.handle(command, (data, reply) -> {
+                boolean history = command.equals("novels.searchHistory");
+                int request = screenVersion;
+                if (instance == null || switchingInstance) {
+                    reply.reject("请先连接实例。");
+                    return;
+                }
+                Catalog client = catalog();
+                IO.execute(() -> {
+                    try {
+                        Map<String, Object> result = history
+                            ? client.searchHistory(data instanceof String cursor ? cursor : "") : client.searchOptions();
+                        onUi(() -> {
+                            if (screenVersion != request) {
+                                reply.reject("页面已切换。");
+                                return;
+                            }
+                            loginRequired = false;
+                            reply.resolve(result);
+                            publish();
+                        });
+                    } catch (IOException | JSONException error) {
+                        onUi(() -> {
+                            if (screenVersion != request) {
+                                reply.reject("页面已切换。");
+                                return;
+                            }
+                            loginRequired = isLoginError(error);
+                            String message = status(error) == 404 ? (history
+                                ? "此实例暂不支持应用内搜索历史，可打开网页查看。" : "此实例需更新服务端才能使用高级筛选。")
+                                : history && !loginRequired ? "无法读取搜索历史，请稍后重试。" : catalogError(error, true);
+                            reply.reject(message);
+                            publish();
+                        });
+                    }
+                });
+            });
+        }
         shell.handle("novels.search", (data, reply) -> {
-            if (data instanceof String query) search(query, 1);
+            if (data instanceof Map<?, ?> fields && fields.get("query") instanceof String query) {
+                Map<String, String> params = new HashMap<>();
+                params.put("query", query.trim());
+                for (String key : new String[]{"dir", "after", "before", "sort", "ascending", "stem", "collapsedups", "perpage"}) {
+                    if (fields.get(key) instanceof String value && !value.isEmpty()) params.put(key, value);
+                }
+                search(params, 1, null);
+            }
             reply.resolve(null);
         });
-        shell.handle("novels.moreSearch", (data, reply) -> {
-            if (nextSearchPage > 0) search(searchQuery, nextSearchPage);
+        shell.handle("novels.searchPage", (data, reply) -> {
+            if (searchPage != null && data instanceof Number number) {
+                int page = number.intValue();
+                if (page > 0 && page != searchPage.page()) search(searchParams, page, searchPage.searchId());
+            }
             reply.resolve(null);
         });
         shell.handle("novels.directory", (data, reply) -> {
@@ -303,11 +354,11 @@ public final class MainActivity extends Activity implements Browser.Host {
             reply.resolve(null);
         });
         shell.handle("novels.openDiscovery", (data, reply) -> {
-            if (screen == Screen.DISCOVER && data instanceof String entry && instance != null) {
+            if ((screen == Screen.DISCOVER || screen == Screen.TODAY) && data instanceof String entry && instance != null) {
                 if (Catalog.isDocument(entry)) {
                     URI page = Catalog.readerPage(instance, entry);
                     downloadAndOpen(() -> page);
-                } else {
+                } else if (screen == Screen.DISCOVER) {
                     try {
                         URI preview = instance.base.resolve(entry);
                         if (instance.route(preview).equals("/reader")) showWeb(preview, Screen.DISCOVER);
@@ -327,7 +378,11 @@ public final class MainActivity extends Activity implements Browser.Host {
             reply.resolve(null);
         });
         shell.handle("novels.openBook", (data, reply) -> {
-            withBook(data, this::openSaved);
+            if (screen == Screen.SHELF && data instanceof String id && Catalog.isDocument(id)) {
+                openAccountBook(id);
+            } else {
+                withBook(data, this::openSaved);
+            }
             reply.resolve(null);
         });
         shell.handle("novels.manageBook", (data, reply) -> {
@@ -362,11 +417,13 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void navigate(String target) {
         switch (target) {
+            case "today" -> showNative(Screen.TODAY);
             case "discover" -> showNative(Screen.DISCOVER);
             case "files" -> showNative(Screen.FILES);
             case "leaderboard" -> showLeaderboard();
             case "shelf" -> showNative(Screen.SHELF);
             case "history" -> showNative(Screen.HISTORY);
+            case "search_history" -> showNative(Screen.SEARCH_HISTORY);
             case "more" -> showNative(Screen.MORE);
             case "analysis" -> showNative(Screen.ANALYSIS);
             case "settings" -> openSettings();
@@ -376,9 +433,24 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void showNative(Screen next) {
-        if (next == Screen.SHELF || next == Screen.HISTORY || next == Screen.ANALYSIS) loadShelf();
+        boolean needsShelf = next == Screen.SHELF || next == Screen.ANALYSIS;
+        if (needsShelf || next == Screen.HISTORY) loadShelf();
+        if (needsShelf) {
+            shelfLoading = instance != null && !switchingInstance && hasNetwork();
+            if (screen != Screen.TEXT || !shelfLoading) accountShelf = Collections.emptyMap();
+            shelfNotice = "";
+        }
+        boolean refreshToday = next == Screen.TODAY && !(screen == Screen.TEXT && today != null);
+        if (refreshToday) {
+            today = null;
+            todayError = "";
+        }
         show(next, null);
-        if (next == Screen.SHELF) recoverShelfFolders();
+        if (refreshToday) loadToday();
+        if (needsShelf && shelfLoading) {
+            loadAccountShelf();
+            if (next == Screen.SHELF) recoverShelfFolders();
+        }
         if (next == Screen.FILES && directory == null && !directoryLoading && directoryError.isEmpty()) {
             loadDirectory(directoryPath, "");
         }
@@ -401,11 +473,13 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         switch (destination) {
             case "signIn" -> {
-                showWeb(instance.base.resolve("login"), activeTab());
+                showWeb(instance.base.resolve("login"), returnScreen());
                 signingIn = true;
             }
-            case "online" -> showWeb(null, activeTab());
-            case "home" -> showWeb(instance.base, activeTab());
+            case "online" -> showWeb(null, returnScreen());
+            case "home" -> showWeb(instance.base, returnScreen());
+            case "searchSettings" -> showWeb(instance.base.resolve("settings"), Screen.DISCOVER);
+            case "searchHistory" -> showWeb(instance.base.resolve("history?tab=search"), Screen.SEARCH_HISTORY);
             case "words" -> showWeb(instance.base.resolve("character-lookup"), Screen.MORE);
             case "account" -> showWeb(instance.base.resolve("account"), Screen.MORE);
             default -> { }
@@ -414,7 +488,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void withBook(Object id, Consumer<Library.Book> action) {
         if (settingsOpen || !(id instanceof String key)) return;
-        if (screen != Screen.SHELF && screen != Screen.HISTORY && screen != Screen.ANALYSIS) return;
+        if (screen != Screen.SHELF && screen != Screen.HISTORY) return;
         try {
             action.accept(library.get(key));
         } catch (IOException error) {
@@ -424,7 +498,15 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
     }
 
-    private Screen activeTab() {
+    private static Screen tabFor(Screen page) {
+        return switch (page) {
+            case FILES, HISTORY, SEARCH_HISTORY, ANALYSIS -> Screen.MORE;
+            default -> page;
+        };
+    }
+
+    // Keep the originating subpage when leaving a reader or a login flow.
+    private Screen returnScreen() {
         if (settingsOpen || screen == Screen.ANALYSIS) return Screen.MORE;
         if (screen == Screen.WEB) return webReturn == Screen.TEXT ? readerReturn : webReturn;
         if (screen == Screen.TEXT) return readerReturn;
@@ -477,7 +559,8 @@ public final class MainActivity extends Activity implements Browser.Host {
             }
             String folderName = folder == null ? "未归类" : folder.name();
             String folderPath = folder == null ? "" : folder.path();
-            String title = folder == null ? lastBook.name : folder.name();
+            Catalog.ShelfBook saved = accountShelf.get(lastBook.origin);
+            String title = books.size() > 1 ? folderName : saved != null ? saved.title() : lastBook.name;
             String ext = Library.extension(lastBook.name).toUpperCase(Locale.ROOT);
             String format = ext.isEmpty() ? "DOC" : ext;
             float progress = prefs.getFloat("progress:" + lastBook.id, -1f);
@@ -487,7 +570,8 @@ public final class MainActivity extends Activity implements Browser.Host {
         return items;
     }
 
-    private List<Map<String, Object>> shelfEntriesState(Map<String, ShelfItem> itemsMap) {
+    private List<Map<String, Object>> shelfEntriesState(Map<String, ShelfItem> itemsMap,
+                                                       Map<Library.Origin, Catalog.ShelfBook> onlineOnly) {
         if (currentShelfGroupId != null && shelfGroups.get(currentShelfGroupId) == null) {
             currentShelfGroupId = null;
         }
@@ -538,6 +622,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             row.put("kind", "book");
             row.put("key", item.key());
             row.put("openBookId", item.lastBook().id);
+            row.put("downloaded", true);
             row.put("title", item.title());
             row.put("folderName", item.folderName());
             row.put("lastFileName", item.lastFileName());
@@ -548,6 +633,27 @@ public final class MainActivity extends Activity implements Browser.Host {
             row.put("pinned", pinned);
             row.put("detail", item.folderPath());
             combined.add(new SortEntry(false, pinned, item.opened(), item.title(), row));
+        }
+
+        if (currentShelfGroupId == null) {
+            for (Map.Entry<Library.Origin, Catalog.ShelfBook> entry : onlineOnly.entrySet()) {
+                String document = entry.getKey().document();
+                Catalog.ShelfBook book = entry.getValue();
+                Map<String, Object> row = new HashMap<>();
+                row.put("kind", "book");
+                row.put("key", "online:" + document);
+                row.put("openBookId", document);
+                row.put("downloaded", false);
+                row.put("title", book.title());
+                row.put("folderName", book.folderName());
+                row.put("lastFileName", book.title());
+                row.put("format", book.format().toUpperCase(Locale.ROOT));
+                row.put("bookCount", 1);
+                row.put("progress", -1);
+                row.put("opened", 0);
+                row.put("pinned", false);
+                combined.add(new SortEntry(false, false, 0, book.title(), row));
+            }
         }
 
         combined.sort((a, b) -> {
@@ -784,7 +890,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             float p = prefs.getFloat("progress:" + b.id, -1f);
             String tag = b.id.equals(item.lastBook().id) ? " [上次阅读]" : "";
             String prog = p >= 0f ? String.format(Locale.US, " · %.1f%%", p) : "";
-            labels[i] = b.name + tag + prog;
+            labels[i] = b.name + " · 已下载" + tag + prog;
         }
         dialog().setTitle(item.title())
             .setItems(labels, (d, idx) -> openSaved(books.get(idx)))
@@ -971,7 +1077,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private Map<String, Object> shellState() {
         Map<String, Object> state = new HashMap<>();
         state.put("screen", settingsOpen ? "settings" : screen.name().toLowerCase(Locale.ROOT));
-        state.put("tab", activeTab().name().toLowerCase(Locale.ROOT));
+        state.put("tab", tabFor(returnScreen()).name().toLowerCase(Locale.ROOT));
         state.put("address", instance == null ? "" : instance.base.toString());
         state.put("ink", ink);
         state.put("volumePageKeys", volumePageKeys);
@@ -980,13 +1086,21 @@ public final class MainActivity extends Activity implements Browser.Host {
         state.put("opening", opening);
         state.put("readingOnline", screen == Screen.WEB && browser != null && !readerMode.isEmpty());
         switch (screen) {
+            case TODAY -> {
+                if (today != null) state.put("today", today);
+                state.put("todayError", todayError);
+            }
             case DISCOVER -> {
-                state.put("searchQuery", searchQuery);
-                state.put("searchItems", searchItems);
+                state.put("searchParams", searchParams);
                 state.put("searchLoading", searchLoading);
-                state.put("searchSubmitted", searchSubmitted);
                 state.put("searchError", searchError);
-                state.put("searchMore", nextSearchPage > 0);
+                if (searchPage != null) {
+                    state.put("searchItems", searchPage.items());
+                    state.put("searchPage", searchPage.page());
+                    state.put("searchPageSize", searchPage.pageSize());
+                    state.put("searchTotal", searchPage.total());
+                    state.put("searchNext", searchPage.nextPage());
+                }
             }
             case FILES -> {
                 state.put("directoryLoading", directoryLoading);
@@ -999,7 +1113,26 @@ public final class MainActivity extends Activity implements Browser.Host {
                     state.put("directoryMore", !directory.cursor().isEmpty());
                 }
             }
-            case SHELF -> {
+            case SHELF, ANALYSIS -> {
+                Map<Library.Origin, Catalog.ShelfBook> onlineOnly = new HashMap<>(accountShelf);
+                for (Library.Book book : shelfBooks) onlineOnly.remove(book.origin);
+                state.put("shelfLoading", shelfLoading);
+                state.put("shelfNotice", shelfNotice);
+                state.put("readingTotal", reading.total());
+                state.put("shelfError", shelfError);
+                if (screen == Screen.ANALYSIS) {
+                    int opened = 0;
+                    for (Library.Book book : shelfBooks) if (reading.lastOpened(book) != 0) opened++;
+                    int folders = 0;
+                    for (Catalog.ShelfBook book : onlineOnly.values()) if (book.isFolder()) folders++;
+                    state.put("readingSeconds", reading.durationMillis() / 1000);
+                    state.put("downloadTotal", shelfBooks.size());
+                    state.put("openedDownloads", opened);
+                    state.put("shelfTotalBooks", shelfBooks.size() + onlineOnly.size() - folders);
+                    state.put("shelfFolders", folders);
+                    state.put("localShelfOnly", !shelfLoading && (instance == null || !shelfNotice.isEmpty() || !hasNetwork()));
+                    break;
+                }
                 Map<String, ShelfItem> items = buildShelfItems();
                 ShelfGroups.Group current = currentShelfGroupId == null ? null : shelfGroups.get(currentShelfGroupId);
                 if (currentShelfGroupId != null && current == null) currentShelfGroupId = null;
@@ -1007,18 +1140,14 @@ public final class MainActivity extends Activity implements Browser.Host {
                 state.put("shelfGroupName", current == null ? "" : current.name());
                 state.put("shelfCrumbs", shelfCrumbRows());
                 state.put("shelfSort", shelfGroups.sortMode());
-                state.put("shelfEntries", shelfEntriesState(items));
-                state.put("shelfTotalBooks", shelfBooks.size());
-                state.put("readingTotal", reading.total());
+                state.put("shelfEntries", shelfEntriesState(items, onlineOnly));
+                state.put("shelfTotalBooks", shelfBooks.size() + onlineOnly.size());
+            }
+            case HISTORY -> {
+                state.put("history", bookRows(reading.recent(shelfBooks)));
                 state.put("shelfError", shelfError);
             }
-            case HISTORY, ANALYSIS -> {
-                List<Library.Book> history = reading.recent(shelfBooks);
-                state.put("history", bookRows(history));
-                state.put("readingTotal", reading.total());
-                state.put("downloadTotal", shelfBooks.size());
-                state.put("shelfError", shelfError);
-            }
+            case SEARCH_HISTORY -> state.put("searchLoading", searchLoading);
             default -> { }
         }
         return state;
@@ -1026,6 +1155,12 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private boolean isReading() {
         return !settingsOpen && (screen == Screen.TEXT || (screen == Screen.WEB && browser != null && !readerMode.isEmpty()));
+    }
+
+    private void updateReadingTime() {
+        boolean ready = screen == Screen.TEXT ? pages != null && pages.isMeasured()
+            : !onlineReadingInfo.document().isEmpty();
+        reading.setActive(resumed && hasWindowFocus() && isReading() && ready);
     }
 
     @android.annotation.TargetApi(30)
@@ -1162,6 +1297,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void publish() {
+        updateReadingTime();
         updateReadingSystemBars();
         updateReadingInfo();
         boolean textActive = screen == Screen.TEXT && !settingsOpen;
@@ -1226,7 +1362,6 @@ public final class MainActivity extends Activity implements Browser.Host {
         if (next != Screen.WEB) {
             signingIn = false;
             webRead = null;
-            watchedWebRead = null;
         }
         if (next != Screen.TEXT && !(next == Screen.WEB && webReturn == Screen.TEXT)) {
             pages = null;
@@ -1249,7 +1384,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             frame.addView(content, new FrameLayout.LayoutParams(-1, -1));
         }
         if (next != Screen.WEB && next != Screen.TEXT && next != Screen.ANALYSIS) {
-            prefs.edit().putString("tab", next.name().toLowerCase(Locale.ROOT)).apply();
+            prefs.edit().putString("tab", tabFor(next).name().toLowerCase(Locale.ROOT)).apply();
         } else if (next == Screen.TEXT) {
             prefs.edit().putString("tab", "shelf").apply();
         }
@@ -1269,7 +1404,6 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         signingIn = false;
         webRead = null;
-        watchedWebRead = null;
         webReturn = back;
         enteringLeaderboard = false;
         show(Screen.WEB, browser);
@@ -1319,7 +1453,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         switchingInstance = true;
         loginRequired = false;
         resetCatalog();
-        show(Screen.DISCOVER, null);
+        show(Screen.TODAY, null);
         // Cookies are shared across ports. Clear the old session before loading the new instance.
         CookieManager cookies = CookieManager.getInstance();
         String address = instance.base.toString();
@@ -1329,21 +1463,24 @@ public final class MainActivity extends Activity implements Browser.Host {
             onUi(() -> {
                 switchingInstance = false;
                 publish();
-                if (screen == Screen.FILES) loadDirectory("", "");
+                if (screen == Screen.TODAY) loadToday();
+                else if (screen == Screen.FILES) loadDirectory("", "");
                 else if (screen == Screen.DISCOVER) checkSession();
             });
         });
     }
 
     private void resetCatalog() {
+        accountShelf = Collections.emptyMap();
+        shelfNotice = "";
+        shelfLoading = false;
+        today = null;
+        todayError = "";
         searchVersion++;
-        searchQuery = "";
-        searchId = "";
-        nextSearchPage = 0;
+        searchParams = Collections.emptyMap();
+        searchPage = null;
         searchLoading = false;
-        searchSubmitted = false;
         searchError = "";
-        searchItems = new ArrayList<>();
         directoryVersion++;
         directoryPath = "";
         directory = null;
@@ -1352,6 +1489,33 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private Catalog catalog() { return new Catalog(instance, transfers()); }
+
+    private void loadToday() {
+        if (instance == null || switchingInstance) return;
+        int request = screenVersion;
+        Catalog client = catalog();
+        IO.execute(() -> {
+            try {
+                Map<String, Object> result = client.today();
+                onUi(() -> {
+                    if (request != screenVersion) return;
+                    today = result;
+                    loginRequired = false;
+                    publish();
+                });
+            } catch (IOException | JSONException error) {
+                onUi(() -> {
+                    if (request != screenVersion) return;
+                    int code = status(error);
+                    loginRequired = code == 401 || code == 302 || code == 303;
+                    todayError = loginRequired ? "登录实例后即可查看每日推荐。"
+                        : code == 404 ? "此实例尚未支持 Today，请更新服务端或打开网页发现。"
+                        : "暂时无法加载每日推荐，请检查网络后重试。";
+                    publish();
+                });
+            }
+        });
+    }
 
     private void checkSession() {
         if (instance == null || switchingInstance) return;
@@ -1381,46 +1545,32 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         if (code == 404 && search) return "此实例需要更新服务端才能在 App 内搜索。";
         if (code == 409 && !search) return "目录分页已过期，请刷新此目录。";
-        if (code == 400 && search) return "检索词无效，请检查后重试。";
+        if (code == 400 && search) return "请检查检索词、日期和筛选条件后重试。";
         if (code == 403) return "实例拒绝了请求，请检查账号权限。";
         return search ? "搜索失败，请检查网络后重试。" : "无法读取目录，请检查网络后重试。";
     }
 
-    private void search(String query, int page) {
+    private void search(Map<String, String> params, int page, String searchId) {
         if (instance == null || switchingInstance || searchLoading) return;
-        query = query.trim();
-        if (query.isEmpty()) {
-            searchQuery = "";
-            searchItems = new ArrayList<>();
-            searchSubmitted = false;
-            nextSearchPage = 0;
-            searchId = "";
-            searchError = "";
+        searchParams = params;
+        searchError = "";
+        if (searchId == null) searchPage = null;
+        if (params.get("query").isEmpty() && !params.containsKey("dir")
+                && !params.containsKey("before") && !params.containsKey("after")) {
             publish();
             return;
         }
-        searchQuery = query;
-        if (page == 1) {
-            searchItems = new ArrayList<>();
-            nextSearchPage = 0;
-            searchId = "";
-        }
         searchLoading = true;
-        searchSubmitted = true;
-        searchError = "";
-        publish();
+        if (screen == Screen.SEARCH_HISTORY) showNative(Screen.DISCOVER);
+        else publish();
         int request = ++searchVersion;
-        String expression = query;
-        String event = searchId;
         Catalog client = catalog();
         IO.execute(() -> {
             try {
-                Catalog.SearchPage result = client.search(expression, page, event);
+                Catalog.SearchPage result = client.search(params, page, searchId);
                 onUi(() -> {
                     if (request != searchVersion) return;
-                    searchItems.addAll(result.items());
-                    searchId = result.searchId();
-                    nextSearchPage = result.nextPage();
+                    searchPage = result;
                     searchLoading = false;
                     loginRequired = false;
                     publish();
@@ -1430,7 +1580,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                     if (request != searchVersion) return;
                     searchLoading = false;
                     searchError = catalogError(error, true);
-                    if (loginRequired) searchItems = new ArrayList<>();
+                    if (loginRequired) searchPage = null;
                     publish();
                 });
             }
@@ -1486,6 +1636,105 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
     }
 
+    private void loadAccountShelf() {
+        int request = screenVersion;
+        Catalog client = catalog();
+        IO.execute(() -> {
+            try {
+                Map<Library.Origin, Catalog.ShelfBook> books = client.bookshelf();
+                onUi(() -> {
+                    if (request != screenVersion) return;
+                    accountShelf = books;
+                    shelfLoading = false;
+                    loginRequired = false;
+                    publish();
+                });
+            } catch (IOException | JSONException error) {
+                onUi(() -> {
+                    if (request != screenVersion) return;
+                    shelfLoading = false;
+                    accountShelf = Collections.emptyMap();
+                    loginRequired = isLoginError(error);
+                    shelfNotice = loginRequired ? "登录实例后可查看账号收藏。"
+                        : status(error) == 404 ? "更新服务端后可在这里查看账号收藏。"
+                        : "暂时无法加载账号收藏，点「书架」重试。";
+                    publish();
+                });
+            }
+        });
+    }
+
+    private static boolean isLoginError(Exception error) {
+        int code = status(error);
+        return code == 401 || code == 302 || code == 303;
+    }
+
+    private void reportOpenError(Exception error) {
+        if (isLoginError(error)) {
+            loginRequired = true;
+            if (screen == Screen.SHELF) {
+                accountShelf = Collections.emptyMap();
+                shelfNotice = "请重新登录实例查看账号收藏。";
+                return;
+            }
+        }
+        transferError(error);
+    }
+
+    private void openAccountBook(String document) {
+        if (instance == null || switchingInstance || settingsOpen || downloading) return;
+        Catalog.ShelfBook entry = accountShelf.get(new Library.Origin(instance.libraryKey(), document));
+        if (entry == null) return;
+        if (!entry.isFolder()) {
+            URI page = Catalog.readerPage(instance, document);
+            downloadAndOpen(() -> page);
+            return;
+        }
+        Transfers client = transfers();
+        int request = screenVersion;
+        downloading = true;
+        opening = "正在读取文件夹…";
+        publish();
+        IO.execute(() -> {
+            try {
+                Transfers.ShelfFolder folder = client.shelfFolder(document);
+                onUi(() -> {
+                    downloading = false;
+                    opening = "";
+                    publish();
+                    if (request == screenVersion && !settingsOpen) showAccountFolder(entry.title(), folder, client);
+                });
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                onUi(() -> {
+                    downloading = false;
+                    opening = "";
+                    if (request == screenVersion) reportOpenError(error);
+                    publish();
+                });
+            }
+        });
+    }
+
+    private void showAccountFolder(String title, Transfers.ShelfFolder folder, Transfers client) {
+        Map<Library.Origin, Library.Book> local = new HashMap<>();
+        for (Library.Book book : shelfBooks) {
+            if (book.origin != null) local.put(book.origin, book);
+        }
+        List<Transfers.Choice> files = folder.files();
+        String[] labels = new String[files.size()];
+        for (int i = 0; i < files.size(); i++) {
+            Transfers.Choice file = files.get(i);
+            labels[i] = file.label() + (local.containsKey(file.source().origin()) ? " · 已下载" : " · 在线");
+        }
+        dialog().setTitle(folder.truncated() ? title + "（仅显示部分文件）" : title)
+            .setItems(labels, (d, index) -> {
+                Transfers.Source source = files.get(index).source();
+                Library.Book book = local.get(source.origin());
+                if (book != null) openSaved(book);
+                else downloadFolderBook(client, source);
+            }).setNegativeButton("取消", null).show();
+    }
+
     private void recoverShelfFolders() {
         if (instance == null || switchingInstance || loginRequired || recoveringFolders || !hasNetwork()) return;
         List<Library.Book> missing = new ArrayList<>();
@@ -1531,7 +1780,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         Instance requested = instance;
         Transfers client = transfers();
         int request = screenVersion;
-        Screen back = activeTab();
+        Screen back = returnScreen();
         downloading = true;
         opening = "正在下载并打开…";
         publish();
@@ -1557,10 +1806,7 @@ public final class MainActivity extends Activity implements Browser.Host {
                 onUi(() -> {
                     downloading = false;
                     opening = "";
-                    if (requested == instance && request == screenVersion) {
-                        if (status(error) == 401) loginRequired = true;
-                        transferError(error);
-                    }
+                    if (requested == instance && request == screenVersion) reportOpenError(error);
                     publish();
                 });
             }
@@ -1600,11 +1846,11 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         if (route.equals("/login") || route.equals("/register") || route.equals("/account/password")) return;
         Screen back = webReturn;
-        String query = searchQuery;
+        Map<String, String> params = searchParams;
         resetCatalog();
         loginRequired = false;
         showNative(back);
-        if (back == Screen.DISCOVER && !query.isEmpty()) search(query, 1);
+        if (back == Screen.DISCOVER && !params.isEmpty()) search(params, 1, null);
     }
 
     private void openSaved(Library.Book book) {
@@ -1628,7 +1874,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void openOnline(Library.Book book) {
         URI page = Catalog.readerPage(instance, book.origin.document());
-        showWeb(page, activeTab());
+        showWeb(page, returnScreen());
         webRead = new OnlineRead(book, page);
     }
 
@@ -1668,7 +1914,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             textPage.finishMotion();
             textPage.cancelPagination();
         }
-        readerReturn = activeTab();
+        readerReturn = returnScreen();
         pages = null;
         rawBookText = null;
         openBookMarkdown = false;
@@ -1706,7 +1952,6 @@ public final class MainActivity extends Activity implements Browser.Host {
                     formattedText = fmt;
                     resumeOffset = fmt.toDisplayOffset(savedRawOffset);
                     pages = new TextPages(fmt.text);
-                    recordNativeOpen(book);
                     if (screen == Screen.TEXT) {
                         surface.applyTypography();
                         surface.measurePosition();
@@ -2132,7 +2377,8 @@ public final class MainActivity extends Activity implements Browser.Host {
                     downloading = false;
                     if (requested == instance && request == screenVersion && !settingsOpen) {
                         syncOverlayControls();
-                        transferError(error);
+                        reportOpenError(error);
+                        publish();
                     }
                 });
             }
@@ -2171,6 +2417,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private final class ReaderPageView extends FrameLayout implements PageTurnAnimator.Host {
+        private boolean openRecorded;
         private final TextView current = newPage();
         private final TextView adjacent = newPage();
         private final PageTurnAnimator animator;
@@ -2310,6 +2557,10 @@ public final class MainActivity extends Activity implements Browser.Host {
                     pendingJump = null;
                     locating.setVisibility(GONE);
                     pages = measured;
+                    if (!openRecorded) {
+                        openRecorded = true;
+                        recordNativeOpen(openBook);
+                    }
                     if (target != null) {
                         highlight = target;
                         saveTextPosition(offset);
@@ -2646,28 +2897,25 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     @Override public void readerChanged(String mode) {
         if (mode.isEmpty()) onlineReadingInfo = Browser.ReaderInfo.EMPTY;
-        OnlineRead read = webRead;
-        Browser view = browser;
-        if ("book".equals(mode) && read != null && watchedWebRead != read && view != null
-                && read.page().toString().equals(view.getUrl())) {
-            watchedWebRead = read;
-            view.awaitRenderedDocument(read.page(), read.book().origin.document(),
-                () -> webRead == read && browser == view && screen == Screen.WEB
-                    && !isFinishing() && !isDestroyed(),
-                () -> {
-                    webRead = null;
-                    watchedWebRead = null;
-                    reading.opened(read.book());
-                });
-        }
         if (readerMode.equals(mode)) return;
         readerMode = mode;
         if (screen == Screen.WEB) publish();
     }
 
     @Override public void readerInfoChanged(Browser.ReaderInfo info) {
+        if (screen == Screen.WEB && !readerMode.isEmpty() && !info.document().isEmpty()
+                && !info.document().equals(onlineReadingInfo.document())) {
+            boolean local = webRead != null && "book".equals(readerMode)
+                && webRead.page().toString().equals(browser.getUrl())
+                && info.document().equals(webRead.book().origin.document());
+            reading.opened(local ? webRead.book() : null);
+            webRead = null;
+        }
         onlineReadingInfo = info;
-        if (screen == Screen.WEB) updateReadingInfo();
+        if (screen == Screen.WEB) {
+            updateReadingTime();
+            updateReadingInfo();
+        }
     }
 
     @Override public void download(URI url) {
@@ -2794,12 +3042,11 @@ public final class MainActivity extends Activity implements Browser.Host {
                     && browser.copyBackForwardList().getCurrentIndex() > leaderboardHistoryStart) {
                 browser.goBack();
             } else {
-                showNative(Screen.DISCOVER);
+                showNative(Screen.TODAY);
             }
         } else if (screen == Screen.WEB && signingIn) showNative(webReturn);
         else if (screen == Screen.WEB && browser != null && browser.canGoBack()) browser.goBack();
         else if (screen == Screen.WEB) showNative(webReturn);
-        else if (screen == Screen.ANALYSIS) showNative(Screen.MORE);
         else if (screen == Screen.SHELF && currentShelfGroupId != null) {
             ShelfGroups.Group g = shelfGroups.get(currentShelfGroupId);
             currentShelfGroupId = g == null ? null : g.parentId();
@@ -2808,13 +3055,31 @@ public final class MainActivity extends Activity implements Browser.Host {
         else if (screen == Screen.FILES && directory != null && directory.breadcrumbs().size() > 1) {
             List<Map<String, String>> crumbs = directory.breadcrumbs();
             loadDirectory(crumbs.get(crumbs.size() - 2).get("path"), "");
-        } else if (screen != Screen.DISCOVER) showNative(Screen.DISCOVER);
+        } else if (tabFor(screen) != screen) showNative(tabFor(screen));
+        else if (screen != Screen.TODAY) showNative(Screen.TODAY);
         else finish();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putString("exportId", exportId);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        updateReadingTime();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        updateReadingTime();
+        super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        updateReadingTime();
     }
 
     @Override protected void onStop() {
