@@ -1,8 +1,8 @@
 {
   "name": "Novels.db",
   "id": "dev.novelsdb.android",
-  "version": "1.0.8",
-  "build": 12,
+  "version": "1.0.9",
+  "build": 13,
   "capabilities": {
     "host": [
       "novels.navigate",

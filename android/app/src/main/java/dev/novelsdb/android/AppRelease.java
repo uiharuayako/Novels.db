@@ -1,5 +1,7 @@
 package dev.novelsdb.android;
 
+import android.util.Log;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -15,6 +17,7 @@ import java.util.regex.Pattern;
 
 record AppRelease(String version) {
     private static final String REPO = "uiharuayako/Novels.db";
+    private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
     private static final Pattern TAG = Pattern.compile("android-v([0-9]+\\.[0-9]+\\.[0-9]+)");
 
     private String apkName() {
@@ -22,7 +25,7 @@ record AppRelease(String version) {
     }
 
     String downloadUrl() {
-        return "https://github.com/" + REPO + "/releases/download/android-v" + version + "/" + apkName();
+        return RELEASES + "download/android-v" + version + "/" + apkName();
     }
 
     boolean newerThan(String installed) {
@@ -35,19 +38,58 @@ record AppRelease(String version) {
         return false;
     }
 
-    static AppRelease latest() throws IOException, JSONException {
+    private static HttpURLConnection open(String url) throws IOException {
         // GitHub is independent of the configured library and its session cookies.
-        URI url = URI.create("https://api.github.com/repos/" + REPO + "/releases");
-        HttpURLConnection connection = (HttpURLConnection) url.toURL().openConnection();
+        HttpURLConnection connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(10000);
         connection.setRequestProperty("User-Agent", "Novels.db-Android");
+        return connection;
+    }
+
+    static AppRelease latest() throws IOException, JSONException {
+        HttpURLConnection connection = open("https://api.github.com/repos/" + REPO + "/releases");
         connection.setRequestProperty("Accept", "application/vnd.github+json");
-        try (InputStream input = connection.getInputStream()) {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            for (int count; (count = input.read(buffer)) != -1;) bytes.write(buffer, 0, count);
-            return latest(new JSONArray(bytes.toString("UTF-8")));
+        try {
+            int status = connection.getResponseCode();
+            if (status == 429 || (status == 403 && "0".equals(connection.getHeaderField("X-RateLimit-Remaining")))) {
+                Log.i("NovelsUpdates", "GitHub API rate limited, checking the latest release link");
+                return latestFromLink();
+            }
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                for (int count; (count = input.read(buffer)) != -1;) bytes.write(buffer, 0, count);
+                return latest(new JSONArray(bytes.toString("UTF-8")));
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static AppRelease latestFromLink() throws IOException {
+        String page = redirect(RELEASES + "latest");
+        String prefix = RELEASES + "tag/";
+        if (!page.startsWith(prefix)) throw new IOException("Unexpected GitHub release page");
+        Matcher tag = TAG.matcher(page.substring(prefix.length()));
+        if (!tag.matches()) throw new IOException("Latest release is not an Android build");
+        AppRelease release = new AppRelease(tag.group(1));
+        // Confirm the exact APK exists without following the redirect to the binary.
+        redirect(release.downloadUrl());
+        return release;
+    }
+
+    private static String redirect(String url) throws IOException {
+        HttpURLConnection connection = open(url);
+        try {
+            connection.setRequestMethod("HEAD");
+            connection.setInstanceFollowRedirects(false);
+            int status = connection.getResponseCode();
+            String location = connection.getHeaderField("Location");
+            if (status != HttpURLConnection.HTTP_MOVED_TEMP || location == null) {
+                throw new IOException("Expected a GitHub release redirect, got HTTP " + status);
+            }
+            return location;
         } finally {
             connection.disconnect();
         }
