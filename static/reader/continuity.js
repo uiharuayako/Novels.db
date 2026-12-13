@@ -36,7 +36,7 @@ export class ReaderBookEnd {
     const next = this.getNext();
     this.button.hidden = !next;
     this.button.disabled = this.switching;
-    if (next) this.button.setAttribute('aria-label', `打开下一本《${next.title || next.name || '未命名'}》`);
+    if (next) this.button.setAttribute('aria-label', next.title || next.name ? `打开下一本《${next.title || next.name}》` : '打开下一本');
     this.hint.textContent = this.error || (next ? '点击或再向下滚动（触屏上滑）' : this.isLast() ? '已到书单末尾' : '');
     this.hint.hidden = !this.hint.textContent;
     // Keep the same text at the bottom as the control adds or frees space.

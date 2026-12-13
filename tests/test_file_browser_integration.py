@@ -7,13 +7,13 @@ import sqlite3
 import threading
 import time
 import uuid
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from webtest import TestApp
 
 import file_browser
-from test_webui_integration import recoll_index, site, client_for, local_url
+from test_webui_integration import recoll_index, site, client_for, local_url, post_json
 
 
 @pytest.fixture
@@ -134,6 +134,75 @@ def test_roots_nested_names_and_direct_reader_open(site, browse_folder, monkeypa
     assert body.text == book.read_text(encoding='utf-8')
     book.unlink()
     client.get('/files/open', {'path': str(book)}, status=404)
+
+
+def test_single_original_download_checks_source_and_preserves_bytes(site, browse_folder):
+    path = browse_folder / '小说 "卷二" & 100%.txt'
+    original = '第二卷\r\n正文'.encode('gb18030')
+    path.write_bytes(original)
+    other = browse_folder / 'subfolder'
+    other.mkdir()
+    client = client_for(site, 'bob')
+    results = client.get('/results', {'query': 'extensionlessreadme'})
+    link = results.html.select_one('.app-result-menu a[href^="/download/book/"]')
+    assert client.get(link['href']).body == (site.books / 'README').read_bytes()
+    items = {item['name']: item for item in listing(client, browse_folder)['items']}
+    assert 'download_url' not in items[other.name]
+    entry = items[path.name]
+    opened = client.get(entry['url'], status=303)
+    document_id = parse_qs(urlsplit(opened.location).query)['document_id'][0]
+    folder = client.get('/api/reader/folder', {'document_id': document_id, 'paged': 1}).json
+    book_url = '/download/book/' + document_id
+    for url in (entry['download_url'], book_url):
+        TestApp(site.app).get(url, status=401)
+        result = client.get(url)
+        assert result.body == original
+        assert result.headers['Content-Disposition'] == "attachment; filename*=UTF-8''" + quote(path.name)
+        assert 'no-store' in result.headers['Cache-Control']
+    assert not site.store.list_readings(site.bob['id'])['items']
+    client.get('/download/book/' + folder['shelf']['documentId'], status=404)
+    client.get('/download/file', {'path': str(other)}, status=404)
+    client.get('/download/file', [('path', str(path)), ('path', str(path))], status=400)
+    path.unlink()
+    path.symlink_to(site.config / 'recoll.conf')
+    client.get(entry['download_url'], status=403)
+    client.get(book_url, status=404)
+
+
+def test_reader_pages_around_late_selection_and_resumes_across_folders(site, browse_folder):
+    for i in range(1205):
+        (browse_folder / f'{i:04d}.txt').touch()
+    nested = browse_folder / '1100-subfolder'
+    nested.mkdir()
+    (nested / 'chapter.txt').touch()
+    client = client_for(site)
+    opened = client.get('/files/open', {'path': str(browse_folder / '1100.txt')}, status=303)
+    book_id = parse_qs(urlsplit(opened.location).query)['document_id'][0]
+    query = dict(document_id=book_id, include_directory=1, paged=1)
+    center = client.get('/api/reader/book', query).json['directory']
+    assert center['hasPrevious'] and center['hasNext'] and not center['truncated']
+    assert center['items'][center['currentIndex']]['documentId'] == book_id
+    assert len(center['items']) == center['pageSize'] == 40
+    with sqlite3.connect(site.store.path) as connection:
+        assert connection.execute('SELECT count(*) FROM document_refs').fetchone()[0] == 40
+    previous = client.get('/api/reader/book', dict(query, before_id=center['items'][0]['documentId'])).json['directory']
+    following = client.get('/api/reader/book', dict(query, after_id=center['items'][-1]['documentId'])).json['directory']
+    assert [item['name'] for page in [previous, center, following] for item in page['items']] == [
+        f'{i:04d}.txt' for i in range(1040, 1160)]
+    end = client.get('/api/reader/book', dict(query, after_id=following['items'][-1]['documentId'])).json['directory']
+    last = client.get('/api/reader/book', dict(query, after_id=end['items'][-1]['documentId'])).json['directory']
+    assert [item['name'] for item in last['items']] == [f'{i:04d}.txt' for i in range(1200, 1205)]
+    assert not last['hasNext']
+
+    folder = client.get('/api/reader/folder', dict(document_id=book_id, paged=1)).json
+    chapter = folder['items'][folder['currentIndex'] - 1]
+    assert chapter['name'] == 'chapter.txt'
+    client.get('/api/reader/book', dict(query, after_id=chapter['documentId']), status=400)
+    post_json(client, '/api/reader/open', {'handle': chapter['openHandle']})
+    resumed = client.get('/api/reader/folder', dict(folder_id=folder['shelf']['documentId'], paged=1)).json
+    assert resumed['items'][resumed['currentIndex']]['documentId'] == chapter['documentId']
+    assert resumed['root'] == str(browse_folder)
+    assert resumed['items'][resumed['currentIndex'] + 1]['documentId'] == book_id
 
 
 def test_boundaries_cursors_and_open_revalidation(site, browse_folder):

@@ -1,5 +1,5 @@
 %include('header', title=' / 文件浏览')
-<link rel="stylesheet" href="{{app_url('/static/files.css')}}?v=1">
+<link rel="stylesheet" href="{{app_url('/static/files.css')}}?v=2">
 <main id="main-content" tabindex="-1" class="app-main files-page" data-file-browser data-api="{{app_url('/api/files')}}" data-page-url="{{app_url('/files')}}" data-initial-path="{{initial_path}}">
   <header class="app-hero">
     <h1>文件浏览</h1>
@@ -24,5 +24,5 @@
     <noscript><p>请启用 JavaScript 以按需加载文件列表。</p></noscript>
   </section>
 </main>
-<script defer src="{{app_url('/static/files.js')}}?v=3"></script>
+<script defer src="{{app_url('/static/files.js')}}?v=4"></script>
 %include('footer')

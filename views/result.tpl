@@ -19,7 +19,7 @@
 %read_url = app_url('/reader') + '?mode=book&' + (urlencode({'document_id': d['document_id']}) + '&' + reader_return_query if stable_reader else 'resnum=' + str(number-1) + '&' + query_string)
 %folder_url = app_url('/reader') + '?' + urlencode({'mode': 'folder', 'document_id': d.get('document_id')}) + '&' + reader_return_query
 %preview_url = app_url('/preview/' + str(number-1)) + '?' + query_string
-%download_url = app_url('/download/' + str(number-1)) + '?' + query_string
+%download_url = app_url('/download/book/' + d['document_id']) if reader_supported and stable_reader else app_url('/download/' + str(number-1)) + '?' + query_string
 %title_action = config.get('title_link', 'download')
 %title_url = url if title_action == 'open' else read_url if title_action == 'reader' and reader_supported and stable_reader else download_url if title_action == 'download' else preview_url
 <article class="search-result" aria-labelledby="r{{d['sha']}}">

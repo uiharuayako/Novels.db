@@ -159,6 +159,25 @@ def test_folder_share_includes_descendants_but_excludes_symlink_escape(site, sha
     assert site.store.list_readings(site.alice['id'])['items'] == []
 
 
+def test_shared_folder_pages_keep_the_original_scope(site, shared_folder, monkeypatch):
+    monkeypatch.setattr(site.module, 'READER_DIRECTORY_PAGE_SIZE', 1)
+    root, first, second, first_id = shared_folder
+    owner, guest = client_for(site), anonymous(site)
+    outsider = book_for(owner, 'betatoken')
+    (root / '02-alias.txt').symlink_to(outsider['path'])
+    folder = owner.get('/api/reader/folder', {'document_id': first_id}).json
+    share = share_for(owner, folder['shelf']['documentId'])
+    api = share['url'] + '/api/folder'
+    start = guest.get(api, {'paged': 1}).json
+    assert start['items'][0]['name'] == first.name and start['hasNext']
+    end = guest.get(api, {'paged': 1, 'after_id': first_id}).json
+    assert [item['name'] for item in end['items']] == [second.name]
+    assert end['hasPrevious'] and not end['hasNext']
+    assert str(root) not in json.dumps(end) and 'openHandle' not in end['items'][0]
+    guest.get(api, {'paged': 1, 'after_id': outsider['documentId']}, status=404)
+    guest.get('/download/book/' + first_id, status=401)
+
+
 def test_share_management_is_owner_scoped_and_requires_csrf(site):
     alice, bob = client_for(site), client_for(site, 'bob')
     book = book_for(alice)

@@ -132,6 +132,11 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     page.locator('.files-list').get_by_role('link', name='empty', exact=True).click()
     playwright_api.expect(page.locator('.files-status')).to_have_text('此目录没有可显示的文件或文件夹。')
     page.get_by_role('link', name='返回上级', exact=True).click()
+    with page.expect_download() as from_files:
+        page.get_by_role('link', name='下载原文件 · ' + title, exact=True).click()
+    # Chromium replaces angle brackets in the suggested local filename.
+    assert from_files.value.suggested_filename == title.replace('<', '_').replace('>', '_')
+    assert from_files.value.path().read_bytes() == body.encode()
     page.locator('.files-list').get_by_role('link', name=title, exact=True).focus()
     page.keyboard.press('Enter')
     page.wait_for_url('**/library/reader?**')
@@ -154,6 +159,10 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     opened.wait_for()
     document_id = opened.get_attribute('data-opened-document')
     assert parse_qs(urlsplit(share.get_attribute('href')).query) == {'document_id': [document_id]}
+    with page.expect_download() as from_reader:
+        page.get_by_role('link', name='下载原文件', exact=True).click()
+    assert from_reader.value.suggested_filename == '同目录下一册.txt'
+    assert from_reader.value.path().read_bytes() == (child / '同目录下一册.txt').read_bytes()
     page.get_by_role('link', name='返回文件浏览', exact=True).click()
     page.wait_for_url('**/library/files?**')
     playwright_api.expect(page.locator('#files-heading')).to_have_text(child.name)
@@ -161,6 +170,75 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.screenshot(path=str(site.root / f'files-{width}.png'), full_page=True)
     assert not errors, errors
+
+
+def test_reader_scrolls_both_ways_with_a_bounded_sidebar(site, browse_folder, browser, live_origin):
+    for i in range(255):
+        ext = 'md' if i in (105, 144) else 'txt'
+        (browse_folder / f'{i:04d}.{ext}').write_text(f'正文 {i}')
+    origin = live_origin + PREFIX
+    client = client_for(site, prefix=PREFIX)
+    page = browser.new_page(viewport={'width': 1280, 'height': 820})
+    page.context.add_cookies([dict(name=c.name, value=c.value, url=origin + '/') for c in client.cookiejar])
+    pages, errors = [], []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('request', lambda request: pages.append(request.url) if '/api/reader/book?' in request.url else None)
+    page.goto(origin + '/files/open?' + urlencode({'path': str(browse_folder / '0125.txt')}))
+    page.locator('#page-area[data-opened-document]').wait_for()
+    sidebar = page.locator('#reader-booklist')
+    books = sidebar.locator('.reader-book-item')
+    active = sidebar.locator('[aria-current=true]')
+    playwright_api.expect(active).to_contain_text('0125.txt')
+    playwright_api.expect(active).to_be_in_viewport()
+    assert books.count() == 40 and len(pages) == 1
+    page.route('**/api/reader/book?*before_id=*', lambda route: route.fulfill(status=503), times=1)
+    sidebar.evaluate('list => list.scrollTop = 0')
+    retry = sidebar.get_by_role('button', name='加载失败，点击重试')
+    playwright_api.expect(retry).to_be_visible()
+    playwright_api.expect(active).to_contain_text('0125.txt')
+    retry.click()
+    playwright_api.expect(books.first).to_contain_text('0065.txt')
+    assert len(pages) == 3 and pages[-2] == pages[-1] and 'before_id=' in pages[-1]
+    for last in (184, 224, 254):
+        sidebar.evaluate('list => list.scrollTop = list.scrollHeight')
+        playwright_api.expect(books.last).to_contain_text(f'{last:04d}.txt')
+        assert books.count() <= 80
+    assert len(pages) == 6
+    assert sidebar.locator('[data-direction="1"]').count() == 0
+    books.last.click()
+    page.frame_locator('#page-area iframe').get_by_text('正文 254', exact=True).wait_for()
+    playwright_api.expect(page.locator('#reader-next-book')).to_be_disabled()
+    playwright_api.expect(active).to_contain_text('0254.txt')
+    assert not errors
+
+
+def test_mobile_folder_continues_into_next_page_and_downloads_only_current_book(
+        site, browse_folder, browser, live_origin, monkeypatch):
+    monkeypatch.setattr(site.module, 'READER_DIRECTORY_PAGE_SIZE', 2)
+    for i in range(3):
+        (browse_folder / f'卷{i}.txt').write_text(f'本卷正文 {i}')
+    client = client_for(site, prefix=PREFIX)
+    opened = client.get('/files/open', {'path': str(browse_folder / '卷0.txt')}, status=303)
+    book_id = parse_qs(urlsplit(opened.location).query)['document_id'][0]
+    origin = live_origin + PREFIX
+    page = browser.new_page(viewport={'width': 320, 'height': 840}, is_mobile=True, has_touch=True)
+    page.context.add_cookies([dict(name=c.name, value=c.value, url=origin + '/') for c in client.cookiejar])
+    page.goto(origin + '/reader?' + urlencode(dict(mode='folder', document_id=book_id)))
+    content = page.frame_locator('#page-area iframe').locator('body')
+    playwright_api.expect(content).to_contain_text('本卷正文 0')
+    page.locator('#reader-progress-next-book').click()
+    playwright_api.expect(content).to_contain_text('本卷正文 1')
+    with page.expect_request('**/api/reader/folder?*after_id=*'):
+        page.locator('#reader-book-end-next').click()
+    playwright_api.expect(content).to_contain_text('本卷正文 2')
+    playwright_api.expect(page.locator('#reader-progress-next-book')).to_be_disabled()
+    playwright_api.expect(page.locator('#reader-book-end')).to_contain_text('已到书单末尾')
+    with page.expect_download() as saved:
+        page.get_by_role('link', name='下载原文件').click()
+    assert saved.value.suggested_filename == '卷2.txt'
+    assert saved.value.path().read_bytes() == (browse_folder / '卷2.txt').read_bytes()
+    page.locator('#reader-progress-prev-book').click()
+    playwright_api.expect(content).to_contain_text('本卷正文 1')
 
 
 def test_mixed_byte_names_show_unavailable_without_blocking_reader(site, mixed_byte_names, browser, live_origin):

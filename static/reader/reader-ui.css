@@ -80,7 +80,8 @@
 .reader-shell .reader-toc-list button, .reader-shell .reader-toc-item, .reader-shell .reader-search-result { display: block; width: 100%; min-height: 44px; margin: 2px 0; padding: 11px 12px; border: 0; border-radius: 7px; color: var(--reader-text); background: transparent; text-align: left; font-size: 14px; line-height: 1.7; cursor: pointer; overflow-wrap: anywhere; }
 .reader-shell .reader-toc-list button:hover, .reader-shell .reader-search-result:hover { background: var(--reader-hover); }
 .reader-shell .reader-toc-list .is-active, .reader-shell .reader-toc-list [aria-current="true"], .reader-shell .reader-toc-list [aria-current="location"] { color: var(--reader-accent); background: var(--reader-accent-soft); font-weight: 600; }
-.reader-shell .reader-booklist { padding: 0 12px 20px; scrollbar-width: thin; scrollbar-color: var(--reader-line) transparent; }
+.reader-shell .reader-booklist { padding: 0 12px 20px; scrollbar-width: thin; scrollbar-color: var(--reader-line) transparent; overflow-anchor: none; }
+.reader-shell .reader-directory-more { width: 100%; color: var(--reader-accent); font-size: 13px; }
 .reader-shell .reader-book-item { padding: 12px; margin: 2px 0; border: 0; border-radius: 7px; color: var(--reader-text); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .reader-shell .reader-book-item:hover { background: var(--reader-hover); }
 .reader-shell .reader-book-item.is-active { background: var(--reader-accent-soft); color: var(--reader-accent); font-weight: 600; }
@@ -207,6 +208,10 @@
   .reader-shell .reader-help-content { padding: 0 18px 20px; }
   .reader-shell .reader-shortcuts > div { align-items: flex-start; padding: 10px 0; }
   .reader-shell .reader-shortcuts dd { flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
+}
+@media (max-width: 346px) {
+  .reader-shell .reader-toolbar { padding-inline: 6px; column-gap: 0; }
+  .reader-shell .reader-toolbar-left, .reader-shell .reader-toolbar-right { gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .reader-shell *, .reader-shell *::before, .reader-shell *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

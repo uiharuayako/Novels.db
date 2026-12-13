@@ -1,5 +1,5 @@
 %include("header", title=" Reader", reader=True)
-<link rel="stylesheet" href="{{app_url('/static/reader/reader-ui.css')}}?v=reader-ui-6">
+<link rel="stylesheet" href="{{app_url('/static/reader/reader-ui.css')}}?v=reader-ui-7">
 <div id="reader-app" class="reader-shell" data-mode="{{mode}}" data-query="{{query_string}}" data-theme="sepia">
   <header class="reader-toolbar" id="reader-toolbar" aria-label="阅读工具栏">
     <div class="reader-toolbar-left">
@@ -12,6 +12,7 @@
       <div class="reader-title" id="reader-title">正在打开文档</div>
     </div>
     <div class="reader-toolbar-right">
+      <a class="reader-button reader-icon-button" id="reader-download" title="下载当前书籍的原文件" aria-label="下载原文件" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg></a>
       <button class="reader-button reader-focus-button" id="reader-toggle-toolbar" type="button" title="专注阅读：收起工具栏（H）" aria-label="收起阅读工具栏" aria-keyshortcuts="H"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16V5h16v11M8 21l4-4 4 4M4 10h16"/></svg><span>专注</span></button>
       <button class="reader-button reader-icon-button reader-desktop-action" id="reader-fullscreen" data-reader-fullscreen type="button" title="全屏阅读（F）" aria-label="全屏阅读" aria-pressed="false" aria-keyshortcuts="F"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
       <button class="reader-button reader-icon-button reader-desktop-action" id="reader-help" data-reader-help type="button" title="阅读帮助与快捷键（?）" aria-label="阅读帮助与快捷键" aria-haspopup="dialog" aria-controls="reader-help-dialog" aria-keyshortcuts="Shift+/"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 8.5a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 4M12 16h.01"/></svg></button>
@@ -131,5 +132,5 @@
 <script>
 window.RECOLL_READER = {{!reader_config_json}};
 </script>
-<script type="module" src="{{app_url('/static/reader/app.js')}}?v=txt-directory-1-page-motion-1"></script>
+<script type="module" src="{{app_url('/static/reader/app.js')}}?v=directory-pages-1"></script>
 %include("footer")

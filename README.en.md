@@ -42,6 +42,7 @@ Installation, format support and build instructions are in the [Android guide](a
 | Daily picks | On the web homepage and the Android Today tab, browse one list of random picks, personal search suggestions and the top books of the past seven days. Filter by source. |
 | Personal bookshelf | Save books or folders, switch grid/list views and resume reading. |
 | Browser reader | Continuous reading, contents, in-book search, typography controls and focus mode. |
+| Single-book downloads | Sign in to download an original file from the file browser, search results or reader toolbar. In folder mode the download applies to the current book only. |
 | Accounts and sync | Per-account history, progress and preferences, with explicit choices for conflicting positions. |
 | Sharing | Expiring links to books or folders, revocable by the owner. |
 
@@ -70,7 +71,9 @@ Novel files → Recoll index → Novels.db → Browser / Android
 
 The backend uses Python, Bottle, Waitress and SQLite. Reader assets ship with the repository and require no runtime CDN downloads. All accounts share the operator's configured library while keeping separate personal records. Anyone holding a public share link can read its contents without signing in; configure sharing to match the library's access policy.
 
-Readable formats include TXT, Markdown, HTML, XML, MHTML, EPUB, MOBI, AZW / AZW3, FB2, CHM, DOCX, PDF, CBZ, CBR, CBT and CB7. Layout and positioning support vary by format. CHM requires `7z`; text search in scanned PDFs requires an OCR text layer. Folder reading scans up to 1,000 readable files. Recoll container `ipath` entries support preview/download rather than direct reading. Moved files need to be found again.
+Readable formats include TXT, Markdown, HTML, XML, MHTML, EPUB, MOBI, AZW / AZW3, FB2, CHM, DOCX, PDF, CBZ, CBR, CBT and CB7. Layout and positioning support vary by format. CHM requires `7z`. Text search in scanned PDFs requires an OCR text layer. Recoll container `ipath` entries support preview and download. Moved files need to be found again.
+
+The web reader lists up to 40 books around the current selection and loads adjacent pages as you scroll in either direction, including past the first 1,000 books. Opening a TXT file lists books in the same directory. Folder mode includes subdirectories.
 
 HTML, HTM, XHTML and Markdown files of 2 MiB or larger are split into cached sections on first open. The browser loads only the sections near the reading position, retaining formatting, images, the outline, internal links and full-book search. DOCX files of the same size open as chunked text; download the original for its full layout.
 

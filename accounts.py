@@ -130,6 +130,10 @@ def _json(value, maximum=16384):
     return result
 
 
+def _locator_key(identity):
+    return hashlib.sha256(_json(identity).encode()).hexdigest()
+
+
 def _password(value, *, minimum=15):
     if not isinstance(value, str) or not minimum <= len(value) <= 128:
         raise ValidationError(f"Password must contain {minimum}–128 characters")
@@ -910,12 +914,32 @@ class Store:
                                            ipath, rcludi, title, format, content_version,
                                            keep_metadata=keep_metadata)
 
-    def register_documents(self, documents):
+    def register_documents(self, documents, *, shelf_user_id=None):
         """Register a result page with one commit, preserving input order."""
         if not documents:
             return []
         with self._connection(write=True) as connection:
-            return [self._register_document(connection, **document) for document in documents]
+            refs = [self._register_document(connection, **document) for document in documents]
+            if shelf_user_id:
+                for ref in refs:
+                    if ref:
+                        ref['on_shelf'] = bool(connection.execute(
+                            "SELECT 1 FROM bookshelf WHERE user_id=? AND document_id=?",
+                            (shelf_user_id, ref['id'])).fetchone())
+            return refs
+
+    def reader_candidates(self, library_key, paths):
+        """Keep indexed books without a recognized suffix, without registering unrelated files."""
+        with self._connection() as connection:
+            for path in paths:
+                if os.path.splitext(path)[1].lower().lstrip('.') not in FORMATS:
+                    key = _locator_key([path, ''])
+                    row = connection.execute(
+                        "SELECT format FROM document_refs WHERE library_key=? AND locator_key=?",
+                        (library_key, key)).fetchone()
+                    if not row or row['format'] not in FORMATS:
+                        continue
+                yield path
 
     @staticmethod
     def _register_document(connection, library_key, source_url, source_path, ipath="", rcludi="", title="", format="",
@@ -927,7 +951,7 @@ class Store:
             identity = [source_path, ipath]
         else:
             identity = [source_url, ipath]
-        locator_key = hashlib.sha256(_json(identity).encode()).hexdigest()
+        locator_key = _locator_key(identity)
         row = connection.execute("SELECT * FROM document_refs WHERE library_key=? AND locator_key=?", (library_key, locator_key)).fetchone()
         if keep_metadata and (row["format"] if row else format) not in FORMATS:
             return None

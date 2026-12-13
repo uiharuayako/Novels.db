@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
+from itertools import islice
 from html import escape as html_escape, unescape as html_unescape
 from urllib.parse import parse_qsl, urlencode, quote as urlquote, unquote as urlunquote, urlsplit
 from recoll import recoll, rclextract, rclconfig
@@ -35,7 +36,7 @@ from accounts import Store, ConflictError, NotFound, ValidationError, INTEGER_PR
 from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
 from webui_data import ApplicationData, MARKUP_FORMATS, json_response, request_json
 from shares import ShareLinks
-from file_browser import DirectoryPager, CursorExpired
+from file_browser import DirectoryPager, CursorExpired, reader_paths
 from index_refresh import IndexRefresh, effective_dbdir, explicit_config_param, index_absent
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -115,6 +116,7 @@ READER_SUPPORTED_FORMATS = {
 }
 
 READER_FOLDER_SCAN_LIMIT = 1000
+READER_DIRECTORY_PAGE_SIZE = 40
 READER_TXT_CACHE_VERSION = 3
 READER_TXT_CACHE_ROOT = os.path.join(g_tmpdir or tempfile.gettempdir(), "recoll-webui-reader", "txt")
 READER_CHM_CACHE_ROOT = os.path.join(g_tmpdir or tempfile.gettempdir(), "recoll-webui-reader", "chm")
@@ -1126,45 +1128,82 @@ def build_reader_item(doc, config, path):
         item["manifestUrl"] = account_web.app_url(f"/api/reader/epub/{urlquote(token)}/manifest")
     return appdata.reader_metadata(item, doc=doc, config=config)
 
-def iter_reader_folder_files(root_dir, config, recursive=True):
-    if recursive or is_allowed_reader_path(root_dir, config):
-        walk = os.walk(root_dir)
+def reader_directory_page(root, config, selected=None, *, recursive=True, share_token=None):
+    """Page around the open book, or continue from a previously returned book."""
+    query = bottle.request.query
+    paged = query.get('paged') == '1'
+    limit = READER_DIRECTORY_PAGE_SIZE if paged else READER_FOLDER_SCAN_LIMIT
+    before, after = query.get('before_id'), query.get('after_id')
+    if before and after:
+        bottle.abort(400, '请选择一个翻页方向')
+    cursor = None
+    if paged and (before or after):
+        if share_token:
+            _, edge = sharelinks.shared_document(share_token, before or after)
+        else:
+            edge = appdata.document(before or after, config)
+        cursor = edge['source_path']
+        if (os.path.commonpath([root, cursor]) != root or
+                (not recursive and os.path.dirname(cursor) != root)):
+            bottle.abort(400, '分页位置不在当前目录内')
+
+    allowed_files = None
+    if not recursive and not is_allowed_reader_path(root, config):
+        roots = {os.path.realpath(path) for path in config['dirs']}
+        allowed_files = [os.path.basename(path) for path in roots
+                         if os.path.dirname(path) == root and os.path.isfile(path)]
+
+    def candidates(anchor=None, reverse=False):
+        paths = reader_paths(root, recursive=recursive, anchor=anchor, reverse=reverse,
+                             allowed_files=allowed_files)
+        if recursive:
+            paths = (path for path in paths if get_reader_format_from_name(path))
+        else:
+            paths = account_store.reader_candidates(appdata.scope(config), paths)
+        for path in paths:
+            if os.access(path, os.R_OK):
+                yield path
+
+    if cursor:
+        stream = candidates(cursor, reverse=bool(before))
+        paths = list(islice(stream, limit))
+        more = next(stream, None) is not None
+        if before:
+            paths.reverse()
+        has_previous, has_next = (more, True) if before else (True, more)
+    elif selected and paged:
+        # Start at the selection even when it is thousands of files into a folder.
+        previous, following = candidates(selected, True), candidates(selected)
+        left = list(islice(previous, limit // 2))
+        right = list(islice(following, limit - 1 - len(left)))
+        left.extend(islice(previous, limit - 1 - len(left) - len(right)))
+        paths = left[::-1] + [selected] + right
+        has_previous = next(previous, None) is not None
+        has_next = next(following, None) is not None
     else:
-        # An explicitly configured file is readable even if its parent cannot be listed.
-        roots = {os.path.realpath(path) for path in config["dirs"]}
-        filenames = [os.path.basename(path) for path in roots if os.path.dirname(path) == root_dir]
-        walk = ((root_dir, [], filenames),)
-    seen = set()
-    for dirpath, dirnames, filenames in walk:
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".")) if recursive else []
-        for filename in sorted([f for f in filenames if not f.startswith(".")]):
-            reader_format = get_reader_format_from_name(filename)
-            if recursive and reader_format not in READER_SUPPORTED_FORMATS:
-                continue
-            path = os.path.realpath(os.path.join(dirpath, filename))
-            if path in seen or not os.path.isfile(path) or not is_allowed_reader_path(path, config):
-                continue
-            if not recursive:
-                filename = os.path.basename(path)
-                if os.path.dirname(path) != root_dir or filename.startswith(".") or not os.access(path, os.R_OK):
-                    continue
-            try:
-                filename.encode('utf-8')
-                path.encode('utf-8')
-            except UnicodeEncodeError:
-                # These entries cannot be registered or opened by the Web reader.
-                continue
-            seen.add(path)
-            yield filename, path, reader_format
+        stream = candidates()
+        paths = list(islice(stream, limit))
+        has_previous, has_next = False, next(stream, None) is not None
+        if selected and selected not in paths:
+            paths.insert(0, selected)
+            if len(paths) > limit:
+                paths.pop()
+                has_next = True
+
+    refs = appdata.reader_directory_documents(paths, config)
+    index = next((i for i, ref in enumerate(refs) if ref['source_path'] == selected), 0)
+    return refs, dict(currentIndex=index, count=len(refs), pageSize=limit, truncated=not paged and has_next,
+                      hasPrevious=has_previous, hasNext=has_next and paged)
 
 
-def build_reader_folder_item(filename, path, reader_format, root_dir, *, ref=None):
+def build_reader_folder_item(ref, root_dir, config, folder_key=None, shelf_document_id=None):
+    path, reader_format = ref['source_path'], ref['format']
     stat = os.stat(path)
-    token = appdata.reader_token(ref) if ref else make_reader_token(path, "", filename)
+    token = appdata.reader_token(ref)
     quoted_token = urlquote(token)
     item = {
-        "name": filename,
-        "title": ref["title"] if ref else os.path.splitext(filename)[0],
+        "name": os.path.basename(path),
+        "title": ref['title'],
         "author": "",
         "path": path,
         "root": root_dir,
@@ -1177,108 +1216,44 @@ def build_reader_folder_item(filename, path, reader_format, root_dir, *, ref=Non
     }
     if reader_format in ("txt", "chm", "epub"):
         item["manifestUrl"] = account_web.app_url(f"/api/reader/{reader_format}/{quoted_token}/manifest")
-    return item
+    return appdata.reader_metadata(item, config=config, folder_key=folder_key,
+                                   shelf_document_id=shelf_document_id, ref=ref)
 
 
 def scan_txt_directory(book, config):
-    root_dir = os.path.dirname(book["path"])
-    items = [dict(book, root=root_dir)]
-    truncated = False
-    for filename, path, _ in iter_reader_folder_files(root_dir, config, recursive=False):
-        if path == book["path"]:
-            continue
-        try:
-            ref = appdata.reader_directory_document(path, config)
-            if ref is None:
-                continue
-            if len(items) >= READER_FOLDER_SCAN_LIMIT:
-                truncated = True
-                break
-            item = build_reader_folder_item(filename, path, ref["format"], root_dir, ref=ref)
-            items.append(appdata.reader_metadata(item, ref=ref))
-        except (NotFound, FileNotFoundError, PermissionError):
-            # A sibling may cease to be available while the directory is being read.
-            continue
-    items.sort(key=lambda item: item["name"].lower())
-    return {
-        "items": items, "truncated": truncated,
-        "currentIndex": next(index for index, item in enumerate(items) if item["documentId"] == book["documentId"]),
-    }
+    root = os.path.dirname(book['path'])
+    refs, page = reader_directory_page(root, config, book['path'], recursive=False)
+    page['items'] = [dict(book, root=root) if ref['id'] == book['documentId'] else
+                     build_reader_folder_item(ref, root, config) for ref in refs]
+    return page
 
 
 def scan_reader_folder(current_doc, config, root_dir=None):
     current_path = get_reader_path_for_doc(current_doc, config) if current_doc is not None else None
     root_dir = os.path.realpath(root_dir or os.path.dirname(current_path))
     shelf = appdata.folder_shelf_metadata(root_dir, config)
-    items = []
-    truncated = False
-    current_item = None
-
-    for filename, path, reader_format in iter_reader_folder_files(root_dir, config):
-        if len(items) >= READER_FOLDER_SCAN_LIMIT:
-            truncated = True
-            break
-        items.append(build_reader_folder_item(filename, path, reader_format, root_dir))
-
-    items.sort(key=lambda item: os.path.relpath(item["path"], root_dir).lower())
-    current_index = 0
-    for idx, item in enumerate(items):
-        if item["path"] == current_path:
-            current_index = idx
-            current_item = item
-            break
-
-    if current_item is None and current_path and os.path.isfile(current_path):
-        current_name = os.path.basename(current_path)
-        current_format = get_reader_format_from_name(current_name)
-        if current_format in READER_SUPPORTED_FORMATS:
-            current_item = build_reader_folder_item(current_name, current_path, current_format, root_dir)
-            items.insert(0, current_item)
-            current_index = 0
-            if len(items) > READER_FOLDER_SCAN_LIMIT:
-                items.pop()
-                truncated = True
-
     folder_key = appdata.folder_key(root_dir, config)
-    for item in items:
-        appdata.reader_metadata(item, config=config, folder_key=folder_key,
-                                shelf_document_id=shelf['documentId'])
-    resume = account_store.get_folder_resume(account_web.current_user()['id'], folder_key)
     resume_warning = ''
-    if resume and bottle.request.query.get('resume') != '0':
-        for index, item in enumerate(items):
-            if item['documentId'] == resume['last_document_id']:
-                current_index = index
-                break
-        else:
+    query = bottle.request.query
+    if query.get('resume') != '0' and not (query.get('before_id') or query.get('after_id')):
+        resume = account_store.get_folder_resume(account_web.current_user()['id'], folder_key)
+        if resume:
             try:
-                resumed = appdata.document(resume['last_document_id'])
+                resumed = appdata.document(resume['last_document_id'], config)
                 if os.path.commonpath([resumed['source_path'], root_dir]) == root_dir:
-                    resumed_doc = appdata.as_recoll_doc(resumed['id'])
-                    resumed_item = build_reader_item(resumed_doc, config, resumed['source_path'])
-                    appdata.reader_metadata(resumed_item, config=config, folder_key=folder_key,
-                                            shelf_document_id=shelf['documentId'])
-                    items.insert(0, resumed_item)
-                    current_index = 0
-                    if len(items) > READER_FOLDER_SCAN_LIMIT:
-                        items.pop()
-                        truncated = True
+                    current_path = resumed['source_path']
                 else:
                     resume_warning = '上次阅读的文件已不在该目录中，已打开其他可用文件。'
             except (NotFound, ValidationError, OSError):
                 resume_warning = '上次阅读的文件已不可用，已打开其他可用文件。'
-    if not items:
+    refs, page = reader_directory_page(root_dir, config, current_path)
+    if not refs and not (query.get('before_id') or query.get('after_id')):
         bottle.abort(404, '该文件夹中没有可阅读的文件')
-    return {
-        "root": root_dir,
-        "folderKey": folder_key,
-        "shelf": shelf,
-        "resumeWarning": resume_warning,
-        "currentIndex": current_index,
-        "items": items,
-        "truncated": truncated,
-        "count": len(items),
-    }
+    items = [build_reader_folder_item(ref, root_dir, config, folder_key, shelf['documentId'])
+             for ref in refs]
+    return dict(page, mode='folder', root=root_dir, folderKey=folder_key, shelf=shelf,
+                resumeWarning=resume_warning, items=items)
+
 
 def get_dbdir(confdir):
     # recoll API expects bytes, not strings
@@ -1800,7 +1775,9 @@ def file_browser_item(name, path, kind):
     else:
         item['supported'] = format_ in READER_SUPPORTED_FORMATS
         if item['supported']:
-            item['url'] = account_web.app_url('/files/open') + '?' + urlencode({'path': path})
+            query = '?' + urlencode({'path': path})
+            item['url'] = account_web.app_url('/files/open') + query
+            item['download_url'] = account_web.app_url('/download/file') + query
     return item
 
 
@@ -1882,9 +1859,9 @@ def file_browser_api():
     return json.dumps(data, ensure_ascii=False)
 
 
-@bottle.route('/files/open')
-def file_browser_open():
-    config = get_config()
+def file_browser_source(config):
+    if len(bottle.request.query.getall('path')) != 1:
+        bottle.abort(400, '请选择单个文件')
     path = file_browser_path(bottle.request.query.getunicode('path', ''), config)
     if not os.path.isfile(path):
         bottle.abort(404, '文件已不存在或不可用')
@@ -1893,6 +1870,13 @@ def file_browser_open():
     format_ = get_reader_format_from_name(path)
     if format_ not in READER_SUPPORTED_FORMATS:
         bottle.abort(400, '此文件暂不支持在线阅读')
+    return path, format_
+
+
+@bottle.route('/files/open')
+def file_browser_open():
+    config = get_config()
+    path, format_ = file_browser_source(config)
     try:
         document = appdata.register_path(path, format=format_, config=config)
     except (NotFound, ValidationError) as error:
@@ -2385,7 +2369,10 @@ def reader_book():
     item = build_reader_item(doc, config, path)
     data = {"mode": "book", "book": item}
     if bottle.request.query.get('include_directory') == '1' and item["format"] == "txt":
-        data["directory"] = scan_txt_directory(item, config)
+        try:
+            data["directory"] = scan_txt_directory(item, config)
+        except (NotFound, ValidationError) as exc:
+            bottle.abort(404, str(exc))
     bottle.response.content_type = 'application/json; charset=utf-8'
     return json.dumps(data)
 #}}}
@@ -2416,18 +2403,7 @@ def reader_folder():
         folder_data = scan_reader_folder(doc, config, root_dir=root_dir)
     except (NotFound, ValidationError) as exc:
         bottle.abort(404, str(exc))
-    bottle.response.content_type = 'application/json; charset=utf-8'
-    return json.dumps({
-        "mode": "folder",
-        "root": folder_data["root"],
-        "folderKey": folder_data["folderKey"],
-        "shelf": folder_data["shelf"],
-        "resumeWarning": folder_data["resumeWarning"],
-        "currentIndex": folder_data["currentIndex"],
-        "count": folder_data["count"],
-        "truncated": folder_data["truncated"],
-        "items": folder_data["items"],
-    })
+    return json_response(folder_data)
 #}}}
 #{{{ reader file api
 @bottle.route('/api/reader/file/<token>')
@@ -2989,6 +2965,32 @@ def preview(resnum):
     return text
 #}}}
 #{{{ download
+def original_attachment(path):
+    name = os.path.basename(path)
+    return bottle.static_file(name, root=os.path.dirname(path), mimetype='application/octet-stream',
+                              etag=False, headers={
+                                  'Content-Disposition': "attachment; filename*=UTF-8''" + urlquote(name, safe=''),
+                                  'Cache-Control': 'private, no-store',
+                              })
+
+
+@bottle.get('/download/file')
+def download_file():
+    path, _ = file_browser_source(get_config())
+    return original_attachment(path)
+
+
+@bottle.get('/download/book/<document_id>')
+def download_book(document_id):
+    try:
+        doc = appdata.document(document_id)
+    except (NotFound, ValidationError) as exc:
+        bottle.abort(404, str(exc))
+    if doc['format'] not in READER_SUPPORTED_FORMATS:
+        bottle.abort(400, '此文件暂不支持下载')
+    return original_attachment(doc['source_path'])
+
+
 @bottle.route('/download/<resnum:int>')
 def edit(resnum):
     config, query, rclq, db, doc = resolve_doc_from_result_query(resnum)

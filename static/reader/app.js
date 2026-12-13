@@ -4,7 +4,7 @@ import { captureTextAnchor, restoreTextAnchor } from './anchors.js';
 import { ReaderNavigation, scrollToTextMatch } from './navigation.js?v=reader-tabs-1';
 import { ReaderExperience } from './experience.js';
 import { ChmSandboxReader } from './chm-adapter.js';
-import { ReaderBookEnd } from './continuity.js?v=confirm-next-book-2';
+import { ReaderBookEnd } from './continuity.js?v=directory-pages-1';
 
 const query = new URLSearchParams(window.location.search);
 document.documentElement.classList.add('reader-page-root');
@@ -17,6 +17,9 @@ const searchParams = new URLSearchParams(rawQueryString);
 searchParams.set('resnum', resnum);
 searchParams.set('mode', mode);
 searchParams.delete('page');
+searchParams.delete('before_id');
+searchParams.delete('after_id');
+searchParams.set('paged', '1');
 const baseApi = readerConfig.apiBase || '/api/reader';
 const account = readerConfig.account || null;
 const applicationBase = ((account && (account.baseUrl || account.baseURL)) || baseApi.replace(/\/api\/reader\/?$/, '')).replace(/\/$/, '');
@@ -220,6 +223,7 @@ shareButton.title = shareButton.textContent;
 shareButton.setAttribute('aria-label', shareButton.textContent);
 shareButton.hidden = true;
 if (account && !readerConfig.shared) toolbar.querySelector('.reader-toolbar-right')?.prepend(shelfButton, shareButton);
+const downloadButton = el('reader-download');
 const pendingShelfUpdates = new Set();
 const getShelfTarget = () => mode === 'folder' ? state.folderMeta?.shelf : state.current;
 const updateShelfButton = () => {
@@ -261,9 +265,8 @@ const clearAccountReader = (message = '登录状态已改变，请重新登录�
   metaEl.textContent = '';
   syncMessage.textContent = message;
   adoptSavedButton.hidden = continueHereButton.hidden = dismissSyncButton.hidden = true;
-  shelfButton.disabled = true;
-  shareButton.hidden = true;
-  shareButton.removeAttribute('href');
+  updateShelfButton();
+  updateDownloadButton();
   updateNavigationControls();
   setError(message);
 };
@@ -1911,13 +1914,27 @@ const documentMetaMarkup = (item) => `
   <span class="reader-format-tag">${escapeHtml((item.sourceFormat || item.format || '文档').toUpperCase())}</span>
   ${item.folder_name ? `<span class="reader-folder-name" title="${escapeHtml(item.folder_name)}">${escapeHtml(item.folder_name)}</span>` : ''}`;
 
+const updateDownloadButton = () => {
+  const book = state.current;
+  downloadButton.hidden = !account || !!readerConfig.shared || !book?.documentId || !!book.readOnlyPreview;
+  if (downloadButton.hidden) {
+    downloadButton.removeAttribute('href');
+    downloadButton.removeAttribute('download');
+    return;
+  }
+  downloadButton.href = `${applicationBase}/download/book/${encodeURIComponent(book.documentId)}`;
+  downloadButton.download = book.name;
+  downloadButton.title = `下载原文件 · ${book.name}`;
+};
+
 const updateMeta = (includeName = true) => {
   if (!state.current) return;
+  updateDownloadButton();
   const parts = [state.current.author || '', includeName ? state.current.name || '' : ''].filter(Boolean);
   metaEl.innerHTML = documentMetaMarkup(state.current) + (parts.length ? `<span class="reader-document-info">${escapeHtml(parts.join(' · '))}</span>` : '');
-  if (state.current.sourceFormat === 'docx' && state.current.format === 'txt') {
+  if (!downloadButton.hidden && state.current.sourceFormat === 'docx' && state.current.format === 'txt') {
     const original = document.createElement('a');
-    original.href = state.current.url;
+    original.href = downloadButton.href;
     original.download = state.current.name;
     original.textContent = '正文模式 · 下载图文原件';
     metaEl.append(original);
@@ -1925,31 +1942,117 @@ const updateMeta = (includeName = true) => {
   titleEl.textContent = state.current.title || state.current.name || 'Reader';
 };
 
-const renderSidebar = () => {
-  const chmMode = !!(state.current && isChmFormat(state.current.format) && state.currentChmManifest);
-  if (sidebarHeader) {
-    sidebarHeader.textContent = '阅读导航';
+let listStart = 0;
+const pageRequests = new Map();
+const hasPage = direction => direction < 0 ? state.folderMeta?.hasPrevious : state.folderMeta?.hasNext;
+
+const renderSidebar = (direction = 0) => {
+  if (sidebarHeader) sidebarHeader.textContent = '阅读导航';
+  const { items, currentIndex, folderMeta } = state;
+  const size = folderMeta?.pageSize || items.length;
+  // Keep two pages mounted. Preserve the visible edge when the window moves.
+  const nodes = direction && booklist.querySelectorAll('[data-index]');
+  const marker = nodes && nodes[direction < 0 ? 0 : nodes.length - 1];
+  const anchor = marker && { id: marker.dataset.id, top: marker.getBoundingClientRect().top };
+  if (direction < 0) listStart = Math.max(0, listStart - size);
+  else if (direction > 0) listStart = Math.max(listStart, Math.min(listStart + size, items.length - 2 * size));
+  else if (currentIndex < listStart || currentIndex >= listStart + 2 * size) {
+    listStart = Math.max(0, currentIndex - size);
   }
-  if (!state.items.length && !chmMode) {
-    booklist.innerHTML = '<div class="reader-loading">当前文件夹没有可阅读文件</div>';
-    return;
+  const end = Math.min(items.length, listStart + 2 * size);
+  const more = (step, text) => `<button type="button" class="reader-button reader-directory-more" data-direction="${step}">${text}</button>`;
+  booklist.innerHTML = (listStart || hasPage(-1) ? more(-1, '加载上一页') : '') +
+    items.slice(listStart, end).map((item, offset) => {
+      const index = listStart + offset;
+      return `
+        <button type="button" class="reader-book-item${index === currentIndex ? ' is-active' : ''}" data-index="${index}" data-id="${escapeHtml(item.documentId)}" aria-current="${index === currentIndex}">
+          <span class="reader-document-meta">${documentMetaMarkup(item)}</span>
+          ${escapeHtml(item.title || item.name || 'Untitled')}
+          ${item.path ? `<small>${escapeHtml(item.path.replace(item.root || '', ''))}</small>` : ''}
+        </button>`;
+    }).join('') + (end < items.length || hasPage(1) ? more(1, '加载下一页') : '');
+  if (anchor) {
+    const kept = booklist.querySelector(`[data-id="${CSS.escape(anchor.id)}"]`);
+    if (kept) booklist.scrollTop += kept.getBoundingClientRect().top - anchor.top;
+  } else {
+    booklist.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
   }
-  const libraryMarkup = state.items.map((item, idx) => `
-    <button type="button" class="reader-book-item${idx === state.currentIndex ? ' is-active' : ''}" data-index="${idx}" aria-current="${idx === state.currentIndex}">
-      <span class="reader-document-meta">${documentMetaMarkup(item)}</span>
-      ${escapeHtml(item.title || item.name || 'Untitled')}
-      ${item.path ? `<small>${escapeHtml(item.path.replace(item.root || '', ''))}</small>` : ''}
-    </button>`).join('');
-  booklist.innerHTML = libraryMarkup;
-  booklist.querySelectorAll('[data-index]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      void openIndex(Number(btn.dataset.index));
-      if (isMobileViewport()) {
-        closeSidebar();
-      }
-    });
-  });
 };
+
+const loadDirectoryPage = async (direction) => {
+  const meta = state.folderMeta;
+  if (!hasPage(direction)) return;
+  const edge = direction < 0 ? state.items[0] : state.items.at(-1);
+  const params = new URLSearchParams({ paged: '1', [direction < 0 ? 'before_id' : 'after_id']: edge.documentId });
+  if (mode === 'book') {
+    // A page can end with a non-TXT sibling. Keep the original TXT as the directory source.
+    params.set('document_id', meta.entryDocumentId);
+    params.set('include_directory', '1');
+  } else if (!readerConfig.shared) {
+    params.set('folder_id', meta.shelf.documentId);
+  }
+  const button = booklist.querySelector(`[data-direction="${direction}"]`);
+  if (button) { button.disabled = true; button.textContent = '加载中…'; }
+  try {
+    const data = await fetchJson(`${baseApi}/${mode}?${params}`);
+    if (meta !== state.folderMeta || accountSync.stopped) return;
+    const page = mode === 'book' ? data.directory : data;
+    const added = page.items.map(readerItem);
+    if (direction < 0) {
+      state.items.unshift(...added);
+      listStart += added.length;
+      state.currentIndex += added.length;
+      meta.hasPrevious = page.hasPrevious;
+    } else {
+      state.items.push(...added);
+      meta.hasNext = page.hasNext;
+    }
+    if (meta.pageError && syncMessage.textContent === meta.pageError) {
+      syncMessage.textContent = '';
+      delete syncStatus.dataset.status;
+    }
+    renderSidebar(button?.isConnected ? direction : 0);
+    updateNavigationControls();
+    bookEnd?.update();
+  } catch (error) {
+    if (meta !== state.folderMeta || accountSync.stopped) return;
+    if (button) { button.disabled = false; button.textContent = '加载失败，点击重试'; }
+    meta.pageError = `加载目录失败 · ${error.message}`;
+    showReaderError(meta.pageError);
+  }
+};
+
+const requestDirectoryPage = (direction) => {
+  if (!pageRequests.has(direction)) {
+    pageRequests.set(direction, loadDirectoryPage(direction).finally(() => pageRequests.delete(direction)));
+  }
+  return pageRequests.get(direction);
+};
+
+const scrollDirectory = (direction) => {
+  const cached = direction < 0 ? listStart > 0 : listStart + 2 * state.folderMeta.pageSize < state.items.length;
+  if (cached) renderSidebar(direction);
+  else void requestDirectoryPage(direction);
+};
+
+booklist.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.direction) {
+    scrollDirectory(Number(button.dataset.direction));
+  } else if (button.hasAttribute('data-index')) {
+    void openIndex(Number(button.dataset.index));
+    if (isMobileViewport()) closeSidebar();
+  }
+});
+booklist.addEventListener('scroll', () => {
+  if (!booklist.clientHeight || !state.folderMeta?.pageSize) return;
+  const distance = booklist.scrollHeight - booklist.scrollTop - booklist.clientHeight;
+  const direction = booklist.scrollTop < 120 ? -1 : distance < 120 ? 1 : 0;
+  if (direction && booklist.querySelector(`[data-direction="${direction}"]`)) {
+    scrollDirectory(direction);
+  }
+}, { passive: true });
 
 const setLoading = (text) => {
   delete stage.dataset.openedDocument;
@@ -1996,10 +2099,10 @@ const updateNavigationControls = ({ outline = readerNavigation?.outline || [],
   syncReaderModeUi();
   const ready = !!state.current && !state.isOpening && !accountSync.stopped;
   for (const id of ['reader-prev-book', 'reader-progress-prev-book']) {
-    const button = el(id); if (button) button.disabled = !ready || state.currentIndex <= 0;
+    const button = el(id); if (button) button.disabled = !ready || (state.currentIndex <= 0 && !hasPage(-1));
   }
   for (const id of ['reader-next-book', 'reader-progress-next-book']) {
-    const button = el(id); if (button) button.disabled = !ready || state.currentIndex >= state.items.length - 1;
+    const button = el(id); if (button) button.disabled = !ready || (state.currentIndex >= state.items.length - 1 && !hasPage(1));
   }
   const canNavigate = ready && !!(state.rendition || state.currentChmManifest)
     && !readerNavigation?.stopped && outline.length > 0;
@@ -2816,8 +2919,17 @@ const finishDocumentOpen = async (item, openToken) => {
 };
 
 const openIndex = async (index, { reflow = false } = {}) => {
-  state.navigationToken += 1;
+  const navigationToken = ++state.navigationToken;
   if (!state.items.length || accountSync.stopped) return;
+  if (!state.items[index]) {
+    const direction = index < 0 ? -1 : 1;
+    if (!hasPage(direction)) return;
+    await requestDirectoryPage(direction);
+    if (navigationToken !== state.navigationToken || accountSync.stopped) return;
+    index = state.currentIndex + direction;
+    if (!state.items[index]) return;
+  }
+  const item = state.items[index];
   const previousItem = state.current;
   persistCurrentPosition();
   bookEnd?.reset();
@@ -2826,10 +2938,8 @@ const openIndex = async (index, { reflow = false } = {}) => {
   const openToken = ++state.openToken;
   await accountSync.flush(previousItem);
   if (openToken !== state.openToken || accountSync.stopped) return;
-  const nextIndex = Math.max(0, Math.min(index, state.items.length - 1));
-  const item = state.items[nextIndex];
   const viewportConfig = getViewportReaderConfig(item);
-  state.currentIndex = nextIndex;
+  state.currentIndex = state.items.indexOf(item);
   state.current = item;
   state.isOpening = true;
   state.openFailed = false;
@@ -3048,15 +3158,13 @@ const loadBookMode = async () => {
   if (!readerConfig.shared) params.set('include_directory', '1');
   const data = await fetchJson(`${baseApi}/book?${params.toString()}`);
   if (data.directory) {
-    await openDirectory(data.directory);
+    await openDirectory({ ...data.directory, entryDocumentId: data.book.documentId });
     return;
   }
   const book = readerItem(data.book);
   state.items = [book];
   state.currentIndex = 0;
   state.current = book;
-  renderSidebar();
-  updateMeta();
   await openIndex(0);
 };
 
@@ -3080,11 +3188,6 @@ const openDirectory = async (data) => {
     Math.max(0, state.items.length - 1),
   ));
   state.current = state.items[state.currentIndex] || state.items[0] || null;
-  renderSidebar();
-  updateMeta();
-  if (data.truncated) {
-    metaEl.appendChild(document.createTextNode(` · 已截断至 ${state.items.length} 本`));
-  }
   await openIndex(state.currentIndex);
 };
 
@@ -3563,24 +3666,24 @@ const initializeReadingTools = () => {
       state.lastTextAnchor = captureTextAnchor(stage, getReadingDocuments()); updateReaderProgress();
     }, 120);
   }, { passive: true });
-  const openFollowingBook = async (previousIndex = state.currentIndex, nextIndex = previousIndex + 1) => {
+  const openFollowingBook = async (previous = state.current) => {
     const token = state.openToken;
     // A visible button remains actionable while toolbar/layout animations settle.
     await waitForCondition(() => !state.reflowing && !state.layoutPending || token !== state.openToken || accountSync.stopped);
     if (token !== state.openToken || accountSync.stopped) return;
-    await openIndex(nextIndex);
-    if (!state.openFailed || accountSync.stopped || state.currentIndex !== nextIndex) return;
+    await openIndex(state.items.indexOf(previous) + 1);
+    if (!state.openFailed || accountSync.stopped || state.items[state.currentIndex - 1] !== previous) return;
     const actions = document.createElement('div'); actions.className = 'reader-book-end';
     const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'reader-button'; retry.textContent = '重试下一本';
     const back = document.createElement('button'); back.type = 'button'; back.className = 'reader-button'; back.textContent = '返回上一本';
     let busy = false;
-    retry.addEventListener('click', async () => { if (busy) return; busy = true; await openFollowingBook(previousIndex, nextIndex); });
-    back.addEventListener('click', async () => { if (busy) return; busy = true; await openIndex(previousIndex); });
+    retry.addEventListener('click', async () => { if (busy) return; busy = true; await openFollowingBook(previous); });
+    back.addEventListener('click', async () => { if (busy) return; busy = true; await openIndex(state.items.indexOf(previous)); });
     actions.append(retry, back); stage.append(actions); retry.focus({ preventScroll: true });
   };
   bookEnd = new ReaderBookEnd({ stage, getBoundary: getBookContentBottom,
-    getNext: () => state.items[state.currentIndex + 1] || null,
-    isLast: () => state.folderMeta && !state.folderMeta.truncated && state.currentIndex === state.items.length - 1,
+    getNext: () => state.items[state.currentIndex + 1] || hasPage(1),
+    isLast: () => state.folderMeta && !state.folderMeta.truncated && !hasPage(1) && state.currentIndex === state.items.length - 1,
     canInteract: () => !state.isOpening && !state.reflowing && !state.layoutPending && !accountSync.stopped
       && el('reader-settings-panel')?.hidden !== false && !document.querySelector('dialog[open]')
       && (!isMobileViewport() || sidebar.classList.contains('is-hidden')),

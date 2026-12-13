@@ -79,6 +79,14 @@
         const detail = document.createElement('span');
         detail.className = 'files-detail';
         detail.textContent = item.unavailable_reason || (item.kind === 'directory' ? '文件夹 →' : item.supported ? item.format.toUpperCase() + ' · 阅读 →' : '暂不支持在线阅读');
+        if (item.download_url) {
+          const download = document.createElement('a');
+          download.href = item.download_url;
+          download.download = item.name;
+          download.textContent = '下载原文件';
+          download.setAttribute('aria-label', '下载原文件 · ' + item.name);
+          detail.append(download);
+        }
         row.append(icon, name, detail);
         return row;
       });

@@ -274,11 +274,20 @@ class ApplicationData:
         return self.store.register_document(**self._path_registration(
             path, title, format, config, ipath, rcludi))
 
-    def reader_directory_document(self, path, config):
-        # A filesystem listing supplies a fallback for unregistered books.
-        return self.store.register_document(**self._path_registration(
-            path, title=os.path.splitext(os.path.basename(path))[0], config=config),
-            keep_metadata=True)
+    def reader_directory_documents(self, paths, config):
+        documents = []
+        for path in paths:
+            try:
+                title = os.path.splitext(os.path.basename(path))[0]
+                document = self._path_registration(path, title=title, config=config)
+                if document['source_path'] == path:
+                    documents.append(dict(document, keep_metadata=True))
+            except (NotFound, FileNotFoundError, PermissionError):
+                # A sibling may have disappeared since the directory was listed.
+                continue
+        user = auth.current_user()
+        refs = self.store.register_documents(documents, shelf_user_id=user['id'] if user else None)
+        return [ref for ref in refs if ref]
 
     def _path_registration(self, path, title='', format='', config=None, ipath='', rcludi=''):
         config = config or self.webui.get_config()
@@ -403,7 +412,8 @@ class ApplicationData:
             'progress_epoch': settings['progress_epoch'], 'folder_key': folder_key,
             'shelf_document_id': shelf_document_id or ref['id'],
         }, 'reader-open')
-        item['onShelf'] = self.store.is_on_shelf(auth.current_user()['id'], ref['id'])
+        item['onShelf'] = (ref['on_shelf'] if 'on_shelf' in ref else
+                           self.store.is_on_shelf(auth.current_user()['id'], ref['id']))
         return add_large_book_manifest(item)
 
     def token_for_path(self, path, mimetype='', name='', document_id=None):

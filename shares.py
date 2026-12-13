@@ -43,6 +43,10 @@ class ShareLinks:
     def shared_document(self, token, document_id):
         share, root = self.public_share(token)
         doc = self.data.document(document_id)
+        self.check_shared_document(root, doc)
+        return share, doc
+
+    def check_shared_document(self, root, doc):
         path = doc['source_path']
         if os.path.realpath(path) != path or doc['format'] not in self.webui.READER_SUPPORTED_FORMATS:
             raise NotFound('文档不可用')
@@ -53,7 +57,6 @@ class ShareLinks:
                 raise NotFound('文档不在分享范围内')
         elif doc['id'] != root['id']:
             raise NotFound('文档不在分享范围内')
-        return share, doc
 
     def resource_payload(self, token, render=False):
         pattern = RESOURCE + (r'\.([A-Za-z0-9_-]{16,128})' if render else '')
@@ -135,34 +138,16 @@ class ShareLinks:
         share, root = self.public_share(token)
         if root['format'] != 'folder':
             raise NotFound('分享类型不匹配')
-        folder, items, seen = root['source_path'], [], set()
-        truncated = False
-        for current, dirs, files in os.walk(folder, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and not os.path.islink(os.path.join(current, d)))
-            for name in sorted(files):
-                path = os.path.realpath(os.path.join(current, name))
-                format = self.webui.get_reader_format_from_name(name)
-                if (name.startswith('.') or path in seen or format not in self.webui.READER_SUPPORTED_FORMATS
-                        or os.path.commonpath([folder, path]) != folder or not os.path.isfile(path)):
-                    continue
-                if len(items) >= self.webui.READER_FOLDER_SCAN_LIMIT:
-                    truncated = True
-                    break
-                try:
-                    doc = self.data.register_path(path, title=os.path.splitext(name)[0], format=format)
-                    _, doc = self.shared_document(token, doc['id'])
-                    items.append(self.item(share, doc, folder))
-                    seen.add(path)
-                except (NotFound, ValidationError, OSError):
-                    continue
-            if truncated:
-                break
-        if not items:
+        folder = root['source_path']
+        refs, page = self.webui.reader_directory_page(folder, self.webui.get_config(), share_token=token)
+        if not refs and not page['hasPrevious'] and not page['hasNext']:
             raise NotFound('文件夹内没有可阅读的文件')
-        items.sort(key=lambda item: item['path'].lower())
-        return json_response({'mode': 'folder', 'root': root['title'], 'items': items,
-                              'count': len(items), 'currentIndex': 0, 'truncated': truncated,
-                              'shelf': {'documentId': root['id'], 'title': root['title'], 'format': 'folder'}})
+        items = []
+        for ref in refs:
+            self.check_shared_document(root, ref)
+            items.append(self.item(share, ref, folder))
+        return json_response(dict(page, mode='folder', root=root['title'], items=items,
+                                  shelf={'documentId': root['id'], 'title': root['title'], 'format': 'folder'}))
 
     def share_result(self, share):
         return dict(share, url=auth.app_url('/s/' + share['token']))
