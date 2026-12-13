@@ -70,6 +70,9 @@ type State = {
   screen: Tab | MorePage | "web" | "text";
   tab: Tab;
   address: string;
+  appVersion: string;
+  checkingUpdates: boolean;
+  updateNotice: string;
   ink: boolean;
   volumePageKeys: boolean;
   switching: boolean;
@@ -1553,15 +1556,14 @@ function PreferenceToggle(props: { label: string; checked: boolean; toggle: () =
 
 function Settings(props: {
   theme: Theme;
-  address: string;
-  ink: boolean;
-  volumePageKeys: boolean;
+  state: State;
   cancel: () => void;
   home: () => void;
+  checkUpdates: () => void;
 }) {
-  const address = signal(props.address);
-  const enabled = signal(props.ink);
-  const volume = signal(props.volumePageKeys);
+  const address = signal(props.state.address);
+  const enabled = signal(props.state.ink);
+  const volume = signal(props.state.volumePageKeys);
   const error = signal("");
   const saving = signal(false);
   const save = async () => {
@@ -1603,9 +1605,17 @@ function Settings(props: {
         <Action label="取消" theme={props.theme} onPress={props.cancel} fill />
         <Action label="保存" theme={props.theme} onPress={save} primary fill disabled={saving()} />
       </View>
-      <If when={props.address}>
+      <If when={props.state.address}>
         <Action label="返回实例首页" theme={props.theme} onPress={props.home} />
       </If>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 8 }}>
+        <View style={{ flex: 1, gap: 4 }}>
+          <Text style={{ fontSize: 15, fontWeight: "600", color: props.theme.text }}>Novels.db {props.state.appVersion}</Text>
+          <TextNotice theme={props.theme}>{props.state.updateNotice || "通过 GitHub 检查更新"}</TextNotice>
+        </View>
+        <Action label={props.state.checkingUpdates ? "正在检查…" : "检查更新"} theme={props.theme}
+          onPress={props.checkUpdates} disabled={props.state.checkingUpdates} />
+      </View>
     </Page>
   );
 }
@@ -1783,7 +1793,7 @@ function App() {
         <Analysis theme={theme()} state={state()} />
       </If>
       <If when={state().screen === "settings"}>
-        <Settings theme={theme()} address={state().address} ink={state().ink} volumePageKeys={state().volumePageKeys}
+        <Settings theme={theme()} state={state()} checkUpdates={() => call("novels.checkUpdates")}
           cancel={() => navigate("cancelSettings")} home={() => web("home")} />
       </If>
       <If when={isText() || isWeb()}>

@@ -1,12 +1,13 @@
 {
   "name": "Novels.db",
   "id": "dev.novelsdb.android",
-  "version": "1.0.7",
-  "build": 11,
+  "version": "1.0.8",
+  "build": 12,
   "capabilities": {
     "host": [
       "novels.navigate",
       "novels.saveSettings",
+      "novels.checkUpdates",
       "novels.web",
       "novels.search",
       "novels.searchOptions",

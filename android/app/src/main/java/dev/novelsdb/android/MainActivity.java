@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.text.Layout;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.format.DateUtils;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.util.Log;
@@ -100,6 +101,8 @@ public final class MainActivity extends Activity implements Browser.Host {
     private ReaderStatusBar readerStatus;
     private boolean shellStarted;
     private boolean settingsOpen;
+    private boolean checkingUpdates;
+    private String updateNotice = "";
     private boolean loginRequired;
     private boolean signingIn;
     private record OnlineRead(Library.Book book, URI page) {}
@@ -304,6 +307,10 @@ public final class MainActivity extends Activity implements Browser.Host {
             } catch (IllegalArgumentException error) {
                 reply.reject(error.getMessage());
             }
+        });
+        shell.handle("novels.checkUpdates", (data, reply) -> {
+            checkUpdates(true);
+            reply.resolve(null);
         });
         shell.handle("novels.web", (data, reply) -> {
             if (data instanceof String destination) openWebTool(destination);
@@ -984,6 +991,9 @@ public final class MainActivity extends Activity implements Browser.Host {
         state.put("screen", settingsOpen ? "settings" : screen.name().toLowerCase(Locale.ROOT));
         state.put("tab", tabFor(returnScreen()).name().toLowerCase(Locale.ROOT));
         state.put("address", instance == null ? "" : instance.base.toString());
+        state.put("appVersion", BuildConfig.VERSION_NAME);
+        state.put("checkingUpdates", checkingUpdates);
+        state.put("updateNotice", updateNotice);
         state.put("ink", ink);
         state.put("volumePageKeys", volumePageKeys);
         state.put("switching", switchingInstance);
@@ -1335,6 +1345,52 @@ public final class MainActivity extends Activity implements Browser.Host {
         settingsOpen = false;
         updateBrowserVisibility();
         publish();
+    }
+
+    private void checkUpdates(boolean manual) {
+        if (checkingUpdates) return;
+        long now = System.currentTimeMillis();
+        if (!manual && (isReading() || now - prefs.getLong("lastUpdateCheck", 0) < DateUtils.DAY_IN_MILLIS)) return;
+        if (!hasNetwork()) {
+            if (manual) {
+                updateNotice = "当前无网络连接，请联网后重试。";
+                publish();
+            }
+            return;
+        }
+        checkingUpdates = true;
+        updateNotice = "";
+        prefs.edit().putLong("lastUpdateCheck", now).apply();
+        if (settingsOpen) publish();
+        IO.execute(() -> {
+            try {
+                AppRelease release = AppRelease.latest();
+                onUi(() -> finishUpdateCheck(release, manual));
+            } catch (IOException | JSONException error) {
+                Log.w("NovelsUpdates", "GitHub release check failed", error);
+                onUi(() -> finishUpdateCheck(null, manual));
+            }
+        });
+    }
+
+    private void finishUpdateCheck(AppRelease release, boolean manual) {
+        checkingUpdates = false;
+        boolean newer = release != null && release.newerThan(BuildConfig.VERSION_NAME);
+        if (release == null) updateNotice = "无法从 GitHub 获取更新，请稍后重试。";
+        else if (newer) updateNotice = "发现新版本 " + release.version();
+        else updateNotice = "已是最新版本。";
+        if (settingsOpen) publish();
+        if (!newer || !resumed || isReading() || (manual && !settingsOpen)) return;
+        dialog().setTitle("发现新版本 " + release.version())
+            .setMessage("当前版本 " + BuildConfig.VERSION_NAME + "。从 GitHub 下载后，打开 APK 即可更新。")
+            .setNegativeButton("稍后再说", null)
+            .setPositiveButton("下载 APK", (dialog, which) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl())));
+                } catch (ActivityNotFoundException error) {
+                    message("未找到可打开下载链接的浏览器。");
+                }
+            }).show();
     }
 
     private void saveSettings(String entered, boolean enabled, boolean useVolume) {
@@ -3051,6 +3107,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         super.onResume();
         resumed = true;
         updateReadingTime();
+        checkUpdates(false);
     }
 
     @Override protected void onPause() {

@@ -4,6 +4,8 @@ Android 客户端连接 Novels.db 实例，通过「Today」「发现」「排�
 
 正式签名的 APK 和 SHA-256 校验文件由 GitHub Actions 构建并发布，可在 [GitHub Releases](https://github.com/uiharuayako/Novels.db/releases) 下载。正式版「Novels.db」和调试版「Novels.db Debug」可以同时安装，实例设置、登录会话、离线书架和本地阅读进度各自独立。
 
+联网启动或回到前台时，客户端每 24 小时自动检查一次 GitHub 上的 Android 正式版，阅读中不会弹窗。也可以随时在「更多 → 设置」查看当前版本并点「检查更新」，无需连接文库。发现新版后，点「下载 APK」会在浏览器打开对应安装包的下载链接。下载完成后，打开 APK 并按系统提示安装。
+
 ## 使用
 
 1. 在「更多 → 设置」或欢迎页打开「连接实例」，填写完整地址，例如 `https://example.org/library/`。地址可包含部署前缀。仅在可信局域网使用 HTTP。
