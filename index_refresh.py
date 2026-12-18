@@ -1,4 +1,4 @@
-"""Manage the main Recoll index outside HTTP requests."""
+"""Manage Recoll indexes outside HTTP requests."""
 import fcntl
 import hashlib
 import json
@@ -79,8 +79,10 @@ def at_or_below(path, root):
 
 
 class IndexRefresh:
-    def __init__(self, store_path, confdir, extra_confdirs=()):
-        self.confdir = Path(confdir).resolve()
+    def __init__(self, store_path, confdir, extra_confdirs=(), *, folder_indexes=None, selected=''):
+        self.folder_indexes = folder_indexes or {}
+        self.selected = selected
+        self.confdir = Path(self.folder_indexes[selected] if selected else confdir).resolve()
         self.config_file = self.confdir / 'recoll.conf'
         self.store_path = Path(store_path).resolve()
         self.extra_confdirs = tuple(Path(path).expanduser().resolve() for path in extra_confdirs)
@@ -134,6 +136,8 @@ class IndexRefresh:
 
     def _availability(self, config, dbdir, roots):
         if index_absent(dbdir.resolve()):
+            if self.folder_indexes:
+                return {'state': 'missing', 'reason': '请在服务器上重建缺失的索引。', 'operations': []}
             target = self._init_dbdir(config, dbdir)
             allowed = self._allowed_roots(roots)
             reason = self._write_reason(target, create=True)
@@ -161,7 +165,7 @@ class IndexRefresh:
         if not reason and not roots:
             reason = '主文库没有显式配置 topdirs，请检查 Recoll 配置。'
         operations = [] if reason else ['refresh']
-        if not write_reason and not self._absent(self.config_file):
+        if not self.folder_indexes and not write_reason and not self._absent(self.config_file):
             try:
                 target = self._safe_dbdir(dbdir, self._allowed_roots(roots), config)
                 self._glass_files(target.iterdir())
@@ -217,6 +221,8 @@ class IndexRefresh:
     def start(self, operation, requested_directories='', clean_missing_directories=False, confirmed=False):
         if operation not in ('initialize', 'refresh', 'delete'):
             raise ValidationError('未知的索引操作。')
+        if self.folder_indexes and operation != 'refresh':
+            raise ValidationError('分目录索引仅支持增量刷新。')
         if operation == 'delete' and not confirmed:
             raise ValidationError('请确认删除主文库索引。')
         descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -245,6 +251,9 @@ class IndexRefresh:
                 if any(not os.access(root, os.R_OK | (os.X_OK if root.is_dir() else 0)) for root in roots):
                     raise RefreshUnavailable('主文库的 topdirs 无法读取，请检查文库挂载。')
                 directories = self._directories(requested_directories, roots)
+                if not self.selected and any(directory.is_relative_to(root)
+                                             for directory in directories for root in self.folder_indexes):
+                    raise ValidationError('请切换到对应的子索引，每次只刷新一个索引中的目录。')
                 if directories:
                     self._check_scan_links(config, directories)
                     operation = 'rescan'

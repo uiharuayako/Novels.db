@@ -554,6 +554,7 @@ def install(app, store, callbacks=None):
 
         def render_index(refresh, directory='', directories='', initial_directories='', cleanup=False, error=None):
             return render('account_index', status=refresh.status(), availability=refresh.availability(),
+                          folder_indexes=refresh.folder_indexes, selected=refresh.selected,
                           directory=directory, directories=directories, initial_directories=initial_directories,
                           clean_missing_directories=cleanup, error=error)
 
@@ -561,15 +562,16 @@ def install(app, store, callbacks=None):
         @guarded
         def index_page():
             admin_user()
-            refresh = callbacks['index_refresh']()
-            return render_index(refresh, directory=bottle.request.query.getunicode('directory', ''))
+            directory = bottle.request.query.getunicode('directory', '')
+            refresh = callbacks['index_refresh'](bottle.request.query.getunicode('index', ''), directory)
+            return render_index(refresh, directory=directory)
 
         @app.post('/admin/index')
         @guarded
         def index_submit():
             admin_user()
-            refresh = callbacks['index_refresh']()
             forms = bottle.request.forms
+            refresh = callbacks['index_refresh'](forms.getunicode('index', ''))
             operation = forms.get('action', 'refresh')
             directory = forms.getunicode('directory', '')
             directories = forms.getunicode('directories', '')
@@ -581,7 +583,8 @@ def install(app, store, callbacks=None):
             except (ValidationError, ConflictError, RefreshUnavailable) as error:
                 bottle.response.status = {ValidationError: 400, ConflictError: 409, RefreshUnavailable: 503}[type(error)]
                 return render_index(refresh, directory, directories, initial_directories, cleanup, error=str(error))
-            bottle.redirect(app_url('/admin/index'), 303)
+            params = {'index': refresh.selected} if refresh.selected else {}
+            bottle.redirect(_list_url('/admin/index', **params), 303)
 
     @app.get('/admin/users/<target_id>/activity')
     @guarded

@@ -33,7 +33,7 @@
       <div class="app-filter-fields">
         <label class="app-filter-folder" for="folders">所在文件夹<select id="folders" name="dir">
         %for d in sorted(dirs, key=str.lower):
-          <option {{'selected' if d == query['dir'] else ''}} value="{{d}}">{{'全部文件夹' if d == '<all>' else '　' * d.count('/') + re.sub('.+/', '', d)}}</option>
+          <option {{'selected' if d == query['dir'] else ''}} value="{{d}}">{{'全部文件夹（所有索引库）' if d == '<all>' else '　' * d.count('/') + re.sub('.+/', '', d)}}</option>
         %end
         </select></label>
         <fieldset class="app-filter-dates"><legend>修改日期 <small>年 / 年-月 / 年-月-日</small></legend><div class="date-range"><label class="app-sr-only" for="search-after">起始日期</label><input id="search-after" name="after" value="{{query['after']}}" placeholder="起始日期" autocomplete="off"><span>至</span><label class="app-sr-only" for="search-before">截止日期</label><input id="search-before" name="before" value="{{query['before']}}" placeholder="截止日期" autocomplete="off"></div></fieldset>

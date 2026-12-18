@@ -41,10 +41,10 @@ def submit(client, action, status=303, **data):
     return post_form(client, ADMIN_INDEX, {'action': action, **data}, status=status)
 
 
-def wait_for_job(client, message):
+def wait_for_job(client, message, index=''):
     deadline = time.monotonic() + 10
     while True:
-        page = client.get(ADMIN_INDEX)
+        page = client.get(ADMIN_INDEX, {'index': index})
         if 'role="status">正在' in page.text and time.monotonic() < deadline:
             time.sleep(0.05)
         else:
@@ -54,6 +54,78 @@ def wait_for_job(client, message):
 
 def hit_count(client, query):
     return len(client.get('/api/search', {'query': query}).json['items'])
+
+
+def test_folder_indexes_preserve_identity_search_and_refresh(library, monkeypatch):
+    left, right = (library.books / name for name in ('left', '右侧'))
+    left.mkdir()
+    right.mkdir()
+    (library.books / 'root.txt').write_text('folderindextoken')
+    (left / 'first.txt').write_text('folderindextoken firstfoldertoken')
+    (right / 'second.txt').write_text('folderindextoken secondfoldertoken')
+    # Vary byte alignment where Recoll shortens long UTF-8 identifiers.
+    for offset in range(3):
+        (right / ('a' * offset + '长' * 60 + '.txt')).write_text('longpathbook')
+    library.config_file.write_text(library.base_config, encoding='utf-8')
+
+    def build(conf):
+        subprocess.run(['recollindex', '-c', str(conf)], check=True, capture_output=True, timeout=20)
+
+    build(library.config)
+    library.store.save_settings(library.alice['id'], preferences={'perpage': 10})
+    client = client_for(library)
+
+    def search(query, **params):
+        result = client.get('/api/search', {'query': query, **params}).json
+        assert result['total'] == len(result['items'])
+        return result['items']
+
+    original, = search('secondfoldertoken')
+    library.config_file.write_text(library.base_config + f'skippedPaths = {left} {right}\n', encoding='utf-8')
+    build(library.config)
+    assert not search('secondfoldertoken')
+    configs = []
+    for folder in (left, right):
+        conf = library.root / ('conf-' + folder.name)
+        conf.mkdir()
+        (conf / 'recoll.conf').write_text(f'topdirs = {folder}\nindexstemminglanguages = english\n', encoding='utf-8')
+        build(conf)
+        configs.append(str(conf))
+    monkeypatch.setenv('RECOLL_WEBUI_FOLDER_CONFDIRS', shlex.join(configs))
+    default_ids = {item['document_id'] for item in search('folderindextoken')}
+    assert len(default_ids) == 3
+    for scope in ('', '<all>'):
+        assert {item['document_id'] for item in search('folderindextoken', dir=scope)} == default_ids
+    long_books = search('longpathbook')
+    assert len(long_books) == 3
+    for item in long_books:
+        key = library.store.get_document(item['document_id'])['rcludi']
+        opened = client.get('/api/reader/book', {'query': 'longpathbook', 'rcludi': key}).json['book']
+        assert opened['documentId'] == item['document_id']
+    hit, = search('folderindextoken', dir='books/右侧')
+    assert hit['document_id'] == original['document_id']
+    udi = library.store.get_document(hit['document_id'])['rcludi']
+    assert udi
+    book = client.get('/api/reader/book', {'query': 'secondfoldertoken', 'rcludi': udi}).json['book']
+    assert book['documentId'] == hit['document_id']
+    page = client.get(ADMIN_INDEX, {'directory': str(right)})
+    assert page.forms[1]['index'].value == str(right)
+    assert '删除索引' not in page.text
+    submit(client, 'delete', status=400, index=str(right), confirm_delete='1')
+    submit(client, 'refresh', status=400, directory=str(left))
+    submit(client, 'refresh', status=400, index=str(left), directory=str(right))
+    submit(client, 'refresh', status=400, index=str(library.root))
+    (left / 'new.txt').write_text('newfoldertoken')
+    (right / 'new.txt').write_text('newfoldertoken')
+    (right / 'second.txt').unlink()
+    submit(client, 'refresh', index=str(right), directory=str(right))
+    wait_for_job(client, '增量刷新已完成', str(right))
+    assert len(search('newfoldertoken')) == 1
+    assert not search('secondfoldertoken')
+    assert len(search('folderindextoken')) == 2
+    monkeypatch.delenv('RECOLL_WEBUI_FOLDER_CONFDIRS')
+    monkeypatch.setenv('RECOLL_EXTRACONFDIRS', shlex.join(configs + configs))
+    assert len(search('folderindextoken')) == 2
 
 
 def test_initialize_and_rescan_multiple_directories(library, monkeypatch):

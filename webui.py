@@ -37,7 +37,7 @@ from character_lookup import LookupStore, MAX_UPLOAD, parse_wordlist
 from webui_data import ApplicationData, MARKUP_FORMATS, json_response, request_json
 from shares import ShareLinks
 from file_browser import DirectoryPager, CursorExpired, reader_paths
-from index_refresh import IndexRefresh, effective_dbdir, explicit_config_param, index_absent
+from index_refresh import IndexRefresh, configured_topdirs, effective_dbdir, explicit_config_param, index_absent
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 bottle.TEMPLATE_PATH.insert(0, os.path.join(APP_ROOT, 'views'))
@@ -1060,13 +1060,61 @@ def read_reader_token(token):
         return sharelinks.resource_payload(token)
     return appdata.token_payload(token)
 
+def lookup_udi(db, config, udi, number):
+    def fetch(key):
+        return db.getDoc(key, number) if number else db.getDoc(key)
+
+    doc = fetch(udi)
+    if getattr(doc, 'url', ''):
+        return doc
+
+    # Recoll can split a UTF-8 character before the digest of a long UDI.
+    # Recover its exact bytes from the Q term, including the entire digest.
+    # The search worker can serialize invalid bytes as literal \xNN escapes,
+    # while the in-process Recoll binding returns a replacement character.
+    match = re.search(r'(?:\ufffd|(?:\\x[0-9a-f]{2}){1,3}).{22}\Z', udi)
+    if not match:
+        return None
+    prefix = udi[:match.start()]
+    # Only scan the truncated 128-byte prefix (at most 3 bytes lost).
+    if not 125 <= len(prefix.encode()) < 128:
+        return None
+    import xapian
+    path = config['extradbs'][number - 1] if number else get_dbdir(config['confdir'])
+    index = xapian.Database(os.fsdecode(path))
+    try:
+        key = None
+        for entry in index.allterms(b'Q' + prefix.encode()):
+            candidate = entry.term[1:]
+            if udi in (candidate.decode('utf-8', 'replace'), candidate.decode('utf-8', 'backslashreplace')):
+                if key is not None:
+                    return None
+                key = candidate
+        return fetch(key) if key is not None else None
+    finally:
+        index.close()
+
+
 def resolve_doc_from_result_query(resnum, query=None):
     config = get_config()
     q = query or get_query(config)
     appdata.search_event(config, q)
-    rclq, db, _ = recoll_initsearch(q)
+    rclq, db, _ = recoll_initsearch(q, config)
     if "rcludi" in q and q["rcludi"]:
-        doc = db.getDoc(q["rcludi"])
+        # Recoll returns a truthy, empty Doc for a missing UDI. Try the
+        # owning folder first so normal opens don't log misses in other DBs.
+        numbers = range(len(config['extradbs']) + 1)
+        folders = config['folder_indexes']
+        for number, root in enumerate(folders, len(numbers) - len(folders)):
+            if q['rcludi'].startswith(root + '/'):
+                numbers = (number,)
+                break
+        for number in numbers:
+            doc = lookup_udi(db, config, q['rcludi'], number)
+            if getattr(doc, 'url', ''):
+                break
+        else:
+            doc = None
     else:
         if resnum < 0 or resnum > rclq.rowcount - 1:
             bottle.abort(404, "Bad result index %d" % resnum)
@@ -1292,15 +1340,35 @@ def get_config():
     config['commonprefix'] = commonpathprefix(topdirs)
     # add topdirs from extra config dirs
     extraconfdirs = bottle.request.environ.get('RECOLL_EXTRACONFDIRS') or safe_envget('RECOLL_EXTRACONFDIRS')
-    if extraconfdirs:
-        config['extraconfdirs'] = shlex.split(extraconfdirs)
-        for e in config['extraconfdirs']:
-            roots = explicit_config_param(rclconfig.RclConfig(e), 'topdirs') or ''
-            config['dirs'].update(dict.fromkeys(map(os.path.expanduser, shlex.split(roots)), e))
-        config['extradbs'] = list(map(get_dbdir, config['extraconfdirs']))
-    else:
-        config['extraconfdirs'] = None
-        config['extradbs'] = None
+    config['extraconfdirs'] = shlex.split(extraconfdirs or '')
+    main_db = effective_dbdir(rclconf).resolve()
+    databases = {main_db: None}
+    for directory in config['extraconfdirs']:
+        extra = rclconfig.RclConfig(directory)
+        roots = explicit_config_param(extra, 'topdirs') or ''
+        config['dirs'].update(dict.fromkeys(map(os.path.expanduser, shlex.split(roots)), directory))
+        databases[effective_dbdir(extra).resolve()] = None
+
+    # A folder index covers part of the same library. Keeping its physical
+    # layout out of dirs/extraconfdirs preserves existing document identities.
+    config['folder_indexes'] = {}
+    folders = (bottle.request.environ.get('RECOLL_WEBUI_FOLDER_CONFDIRS')
+               or safe_envget('RECOLL_WEBUI_FOLDER_CONFDIRS'))
+    if folders:
+        parents = {Path(root).resolve() for root in topdirs}
+        excluded = {Path(path).resolve() for path in shlex.split(rclconf.getConfParam('skippedPaths') or '')}
+        for directory in shlex.split(folders):
+            extra = rclconfig.RclConfig(directory)
+            roots = configured_topdirs(extra)
+            dbdir = effective_dbdir(extra).resolve()
+            if len(roots) != 1 or roots[0].resolve().parent not in parents or roots[0].resolve() not in excluded:
+                raise ValueError('子索引必须对应主文库 skippedPaths 排除的一级目录。')
+            name = str(roots[0].resolve())
+            if name in config['folder_indexes'] or dbdir in databases:
+                raise ValueError('子索引的文库目录和数据库必须唯一。')
+            config['folder_indexes'][name] = directory
+            databases[dbdir] = None
+    config['extradbs'] = [os.fsencode(path) for path in databases if path != main_db]
     config['stemlang'] = rclconf.getConfParam('indexstemminglanguages')
 
     # Possibly adjust user config defaults with data from recoll.conf. Some defaults which are
@@ -1409,7 +1477,7 @@ def get_query(config=None, params=None):
         'query': select([params.get('query'), '']),
         'before': select([params.get('before'), '']),
         'after': select([params.get('after'), '']),
-        'dir': select([params.get('dir'), '', '<all>'], [None, '']),
+        'dir': params.get('dir') or '<all>',
         'sort': select([params.get('sort'), SORTS[defsortidx][0]], [None, '']),
         'ascending': select_int([params.get('ascending'), 0], default=0),
         # Reader runtimes may write non-numeric positions like "121:06" into the
@@ -1444,36 +1512,14 @@ def recoll_initsearch(q, config=None):
     except ValidationError as exc:
         bottle.abort(400, str(exc))
     confdir = config['confdir']
-    dbs = []
-    """ The reason for this somewhat elaborate scheme is to keep the
-    set size as small as possible by searching only those databases
-    with matching topdirs """
-    if q['dir'] == '<all>':
-        if config['extraconfdirs']:
-            dbs.extend(map(get_dbdir,config['extraconfdirs']))
-    else:
-        confdirs = []
-        for d,conf in config['dirs'].items():
-            tdbasename = os.path.basename(d)
-            if os.path.commonprefix([tdbasename, q['dir']]) == tdbasename:
-                confdirs.append(conf)
-        if len(confdirs) == 0:
-            # should not happen, using non-existing q['dir']?
-            bottle.abort(400, 'no matching database for search directory ' + q['dir'])
-        elif len(confdirs) == 1:
-            # only one config (most common situation)
-            confdir = confdirs[0]
-        else:
-            # more than one config with matching topdir, use 'm all
-            confdir = confdirs[0]
-            dbs.extend(map(get_dbdir, confdirs[1:]))
-
-    if config['extradbs']:
-        dbs.extend(config['extradbs'])
+    # Keep the database order stable for getDoc. Recoll applies the dir
+    # constraint in query_to_recoll_string across the whole set.
+    if q['dir'] != '<all>' and q['dir'].split('/', 1)[0] not in {Path(d).name for d in config['dirs']}:
+        bottle.abort(400, 'no matching database for search directory ' + q['dir'])
 
     if index_absent(Path(os.fsdecode(get_dbdir(confdir))).resolve()):
         bottle.abort(503, 'Recoll 索引尚未建立，搜索暂不可用。')
-    db = recoll.connect(confdir, extra_dbs=dbs)
+    db = recoll.connect(confdir, extra_dbs=config['extradbs'])
 
     # Compare to "None" because of the conv. to str done while setting from cookies
     if config["synonyms"] and config["synonyms"] != "None":
@@ -1974,7 +2020,8 @@ def lookup_url(**parameters):
 
 def lookup_config():
     config = get_config()
-    return config | {'lookup_dbdir': os.fsdecode(get_dbdir(config['confdir']))}
+    return config | {'lookup_dbdir': os.fsdecode(get_dbdir(config['confdir'])),
+                     'dirs': config['dirs'] | config['folder_indexes']}
 
 
 @bottle.route('/character-lookup')
@@ -3143,9 +3190,16 @@ def limit_wordlist_upload():
             bottle.abort(413, '词库文件不能超过 512 KiB。')
 
 
-def index_refresh():
+def index_refresh(selected='', directory=''):
     config = get_config()
-    return IndexRefresh(account_store.path, config['confdir'], config['extraconfdirs'] or ())
+    folders = config['folder_indexes']
+    if folders and not selected and os.path.isabs(directory):
+        path = Path(directory).resolve()
+        selected = next((root for root in folders if path.is_relative_to(root)), '')
+    if selected and selected not in folders:
+        bottle.abort(400, '无效的索引目录。')
+    return IndexRefresh(account_store.path, config['confdir'], config['extraconfdirs'],
+                        folder_indexes=folders, selected=selected)
 
 
 account_web.install(bottle.default_app(), account_store, callbacks={

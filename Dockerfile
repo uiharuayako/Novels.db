@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        ca-certificates python3 python3-venv python3-recoll python3-xapian recollcmd \
-       file unzip poppler-utils 7zip libreoffice-writer tzdata \
+       file unzip poppler-utils 7zip antiword wv python3-rarfile unrar-free libreoffice-writer tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv --system-site-packages /opt/venv
 
