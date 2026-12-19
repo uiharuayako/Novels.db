@@ -216,7 +216,11 @@ docker compose run --rm webui python -c 'from recoll import recoll, rclextract, 
 docker compose up -d
 ```
 
-For Dockge, also change `RECOLL_WEBUI_IMAGE` in the stack's `.env` to `recoll-webui:local` and skip GHCR pulls. `.github/workflows/container.yml` builds and checks PR images without publishing. Pushes to the default branch (`master`) and Git tags publish to GHCR after runtime checks; other branches do not publish. The default branch produces `latest`, tag builds retain the Git tag name, and each published build also has a `sha-…` tag. Pin a tag or digest using `RECOLL_WEBUI_IMAGE` for production. Allow the workflow to write Packages. The build context includes only application code, runtime requirements and bundled assets.
+For Dockge, also change `RECOLL_WEBUI_IMAGE` in the stack's `.env` to `recoll-webui:local` and skip GHCR pulls.
+
+GitHub Actions builds the image and checks its runtime on pull requests and pushes to `master`. To release the web app, increase the `X.Y.Z` version in [`WEB_VERSION`](WEB_VERSION) at the repository root. A push to `master` that increases this version publishes the checked image to GHCR with the version, `sha-…` and `latest` tags. The workflow needs Packages write access. No Git tag is required.
+
+[Android releases](android/README.md#github-ci-与发布) use a separate version check. Keep both versions aligned when releasing together. NAS deployment stays manual. Pin a production image tag or digest with `RECOLL_WEBUI_IMAGE` and upgrade when ready.
 
 ## Developer setup (native Python)
 

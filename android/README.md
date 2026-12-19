@@ -84,7 +84,11 @@ macOS 或 Linux 使用 `./gradlew assembleDebug`。调试版使用本机调试�
 
 ## GitHub CI 与发布
 
-Android 目录、共享界面和工作流的 PR 及主分支变更会触发 APK 构建与 Lint。在正式发布新版本时，Android 的 `versionName` 与服务端镜像版本一致。发布时默认只递增版本号末位，同时将 `app/build.gradle` 的 `versionCode` 加一。合入主分支后，在 GitHub Actions 中手动运行 **Android APK**。工作流使用 `android-v<versionName>` 标签发布签名 APK 和 `SHA256SUMS`，已有版本的文件不覆盖。
+Android、共享界面或相关工作流变更时，PR 和 `master` 推送都会运行 Lint、构建 Release APK 并检查包名和版本。
+
+发布时，递增 [`app/build.gradle`](app/build.gradle) 的 `versionName`（通常只改末位），将 `versionCode` 加一，并同步 [`native-shell/nsh.json`](../native-shell/nsh.json) 的 `version` 和 `build`。与 Web 一起发布时，将 [`WEB_VERSION`](../WEB_VERSION) 同步到相同版本。
+
+推送到 `master` 后，只有 `versionName` 比推送前更高且 `versionCode` 同步递增，**Android APK** 才会在检查通过后自动签名并创建 `android-v<versionName>` GitHub Release，附带 `Novels.db-Android-<versionName>.apk` 和 `SHA256SUMS`。只改 `versionCode` 不发布。发布失败可在 Actions 中重跑对应的工作流，已有 Release 不会被覆盖。
 
 发布使用仓库 Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` 和 `ANDROID_RELEASE_KEYSTORE_PASSWORD`。签名密钥的别名为 `novels-android`。后续版本继续使用同一签名密钥。
 

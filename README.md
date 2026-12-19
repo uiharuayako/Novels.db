@@ -219,7 +219,11 @@ docker compose run --rm webui python -c 'from recoll import recoll, rclextract, 
 docker compose up -d
 ```
 
-通过 Dockge 启动本地镜像时，将 stack 的 `.env` 中 `RECOLL_WEBUI_IMAGE` 也改为 `recoll-webui:local`，不要执行 GHCR 拉取。`.github/workflows/container.yml` 在 PR 上只构建并检查运行环境；默认分支（`master`）和 Git tag 的 push 在检查通过后发布 GHCR，其他分支不发布。默认分支产生 `latest`，tag 保留原名，每次发布也有 `sha-…` 标签。生产可用 `RECOLL_WEBUI_IMAGE` 固定 tag 或 digest。发布需允许工作流写入 Packages；构建上下文仅包含应用代码、运行依赖清单和随附静态资源。
+通过 Dockge 启动本地镜像时，将 stack 的 `.env` 中 `RECOLL_WEBUI_IMAGE` 也改为 `recoll-webui:local`，不要执行 GHCR 拉取。
+
+GitHub Actions 在 PR 和推送到 `master` 时构建镜像并检查运行环境。发布 Web 时，递增仓库根目录 [`WEB_VERSION`](WEB_VERSION) 中的 `X.Y.Z` 版本号。只有推送到 `master` 后版本高于推送前，检查通过才会自动发布到 GHCR，生成版本号、`sha-…` 和 `latest` 三个镜像标签。工作流需要 Packages 写入权限，无需手动打 Git 标签。
+
+[Android 发布](android/README.md#github-ci-与发布)单独判断版本。两端一起发布时将版本号保持一致。GitHub Actions 不部署到 NAS。生产环境可用 `RECOLL_WEBUI_IMAGE` 固定标签或 digest，按需手动升级。
 
 ## 开发者运行（原生 Python）
 
