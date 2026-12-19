@@ -1,4 +1,16 @@
 (() => {
+  // A download attribute bypasses WebView's URL handler. Hand the link to
+  // native navigation before Chromium fetches a second copy of the original.
+  if (!window.__novelsDownloadListener) {
+    window.__novelsDownloadListener = true;
+    document.addEventListener('click', event => {
+      const link = event.target.closest?.('a[download][href]');
+      if (!link || event.defaultPrevented || link.origin !== location.origin ||
+          !/\/download\/(?:book\/[a-f0-9]{32}|file)$/.test(link.pathname)) return;
+      event.preventDefault();
+      location.assign(link.href);
+    });
+  }
   const reader = document.getElementById('reader-app');
   if (!reader) return '';
   const html = document.documentElement;
@@ -9,6 +21,13 @@
       this.ink = enabled;
       document.documentElement.toggleAttribute('data-novels-android-ink', enabled);
       if (enabled) finishMotion?.();
+    },
+    useNativeBack() {
+      const back = reader.querySelector('.reader-toolbar-left a');
+      if (!back) return;
+      back.href = 'novels-reader://back';
+      back.title = '返回上一页';
+      back.setAttribute('aria-label', back.title);
     },
     page(direction) {
       const stage = document.getElementById('page-area');
@@ -86,7 +105,9 @@
     }
 
     const tools = reader.querySelector('.reader-toolbar-right');
-    if (tools) {
+    // The Web reader updates its own link on every book change. Keep the
+    // native picker only for older servers and shared pages without that link.
+    if (tools && (!document.getElementById('reader-download') || window.RECOLL_READER?.shared)) {
       const download = document.createElement('a');
       download.href = 'novels-reader://download';
       download.className = 'reader-button';

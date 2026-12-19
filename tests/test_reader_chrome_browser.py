@@ -75,7 +75,7 @@ def test_reader_chrome_keyboard_focus_and_fullscreen(width):
         sidebar, toggle = page.locator('#reader-sidebar'), page.locator('#reader-toggle-toc')
         if sidebar.evaluate("node => node.classList.contains('is-hidden')"):
             toggle.click()
-        assert sidebar.get_by_role('tab').all_text_contents() == ['目录', '导航', '搜索']
+        assert sidebar.get_by_role('tab').all_text_contents() == ['同目录', '章节', '搜索']
         contents = sidebar.get_by_role('tab', name='目录', selected=True)
         playwright_api.expect(contents).to_be_visible()
         panel = sidebar.get_by_role('tabpanel', name='目录')
@@ -84,14 +84,30 @@ def test_reader_chrome_keyboard_focus_and_fullscreen(width):
         playwright_api.expect(panel.get_by_role('button', name='上一册')).to_be_disabled()
         playwright_api.expect(panel.get_by_role('button', name='下一册')).to_be_disabled()
         contents.press('ArrowRight')
-        outline = sidebar.get_by_role('tab', name='导航', selected=True)
+        outline = sidebar.get_by_role('tab', name='章节', selected=True)
         playwright_api.expect(outline).to_be_focused()
-        playwright_api.expect(sidebar.get_by_role('tabpanel', name='导航')).to_be_visible()
+        playwright_api.expect(sidebar.get_by_role('tabpanel', name='章节')).to_be_visible()
         assert not panel.is_visible()
+        chapter_filter = sidebar.get_by_role('searchbox', name='筛选章节标题')
+        chapters = sidebar.locator('#reader-toc-list button:visible')
+        position = page.locator('#page-area').evaluate('node => node.scrollTop')
+        chapter_filter.fill('40 节')
+        playwright_api.expect(chapters).to_have_count(1)
+        playwright_api.expect(chapters).to_contain_text('第 40 节')
+        chapter_filter.fill('不存在的标题')
+        playwright_api.expect(sidebar.locator('#reader-toc-status')).to_contain_text('没有匹配')
+        sidebar.get_by_role('button', name='定位当前').click()
+        playwright_api.expect(chapter_filter).to_have_value('')
+        playwright_api.expect(chapters).to_have_count(41)
+        playwright_api.expect(sidebar.locator('#reader-toc-list [aria-current]')).to_be_focused()
+        assert page.locator('#page-area').evaluate('node => node.scrollTop') == position
         outline.press('ArrowRight')
         search = sidebar.get_by_role('tab', name='搜索', selected=True)
         playwright_api.expect(search).to_be_focused()
         playwright_api.expect(sidebar.get_by_role('tabpanel', name='搜索')).to_be_visible()
+        composing = sidebar.locator('#reader-search-input').evaluate('''input =>
+            input.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', isComposing:true, cancelable:true}))''')
+        assert composing, 'IME confirmation must not submit the search'
         search.press('Home')
         playwright_api.expect(contents).to_be_focused()
         if mobile:

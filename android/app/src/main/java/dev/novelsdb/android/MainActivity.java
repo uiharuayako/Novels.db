@@ -2,6 +2,7 @@ package dev.novelsdb.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
@@ -12,6 +13,7 @@ import android.graphics.Rect;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Bundle;
 import android.text.Layout;
 import android.text.SpannableString;
@@ -92,8 +94,6 @@ public final class MainActivity extends Activity implements Browser.Host {
     private Screen screen = Screen.TODAY;
     private Screen readerReturn = Screen.SHELF;
     private Screen webReturn = Screen.MORE;
-    private int leaderboardHistoryStart;
-    private boolean enteringLeaderboard;
 
     private NshView shell;
     private FrameLayout root;
@@ -152,6 +152,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     private Future<?> formatWork;
     private int formatVersion;
     private List<FolderEntry> cachedFolderEntries = Collections.emptyList();
+    private int folderRequest;
     private int systemTopInset;
     private int systemBottomInset;
     private int resumeOffset;
@@ -412,6 +413,15 @@ public final class MainActivity extends Activity implements Browser.Host {
     private void navigate(String target) {
         switch (target) {
             case "today" -> showNative(Screen.TODAY);
+            case "nextRandom" -> {
+                if (screen == Screen.TODAY && today != null) {
+                    today = null;
+                    todayError = "";
+                    screenVersion++;
+                    publish();
+                    loadToday(true);
+                }
+            }
             case "discover" -> {
                 searchFromHistory = false;
                 showNative(Screen.DISCOVER);
@@ -458,7 +468,6 @@ public final class MainActivity extends Activity implements Browser.Host {
             showNative(Screen.LEADERBOARD);
         } else if (!switchingInstance && !(screen == Screen.WEB && webReturn == Screen.LEADERBOARD)) {
             showWeb(instance.base.resolve("leaderboard"), Screen.LEADERBOARD);
-            enteringLeaderboard = true;
             prefs.edit().putString("tab", "leaderboard").apply();
         }
     }
@@ -1078,7 +1087,6 @@ public final class MainActivity extends Activity implements Browser.Host {
         reading.setActive(resumed && hasWindowFocus() && isReading() && ready);
     }
 
-    @android.annotation.TargetApi(30)
     private void positionReaderStatus(WindowInsets insets) {
         readerStatus.setSystemInsets(systemTopInset, systemBottomInset);
         readerOverlay.setSystemInsets(systemTopInset, systemBottomInset);
@@ -1095,12 +1103,9 @@ public final class MainActivity extends Activity implements Browser.Host {
             footerLayout.height = bottomHeight;
             readerStatus.footer().setLayoutParams(footerLayout);
         }
-        boolean textReading = !settingsOpen && screen == Screen.TEXT;
-        setReaderMargins(
-            (!textReading || readerStyle.showTopBar()) ? topHeight : systemTopInset,
-            (!textReading || readerStyle.showBottomBar()) ? bottomHeight : systemBottomInset);
-
-        Rect camera = insets.getDisplayCutout() == null ? new Rect() : insets.getDisplayCutout().getBoundingRectTop();
+        updateReaderBars();
+        Rect camera = Build.VERSION.SDK_INT >= 29 && insets.getDisplayCutout() != null
+            ? insets.getDisplayCutout().getBoundingRectTop() : new Rect();
         int leftEdge = root.getPaddingLeft();
         int width = root.getWidth() > 0 ? root.getWidth() : getResources().getDisplayMetrics().widthPixels;
         int rightEdge = width - root.getPaddingRight();
@@ -1112,6 +1117,15 @@ public final class MainActivity extends Activity implements Browser.Host {
             else gap = 2 * Math.max(center - camera.left, camera.right - center) + dp(8);
         }
         readerStatus.setTitleClearance(left, right, gap);
+    }
+
+    private void updateReaderBars() {
+        boolean showTop = screen != Screen.TEXT || readerStyle.showTopBar();
+        boolean showBottom = screen != Screen.TEXT || readerStyle.showBottomBar();
+        readerStatus.setVisibility(showTop ? View.VISIBLE : View.GONE);
+        readerStatus.footer().setVisibility(showBottom ? View.VISIBLE : View.GONE);
+        setReaderMargins(showTop ? readerStatus.totalHeight() : systemTopInset,
+            showBottom ? readerStatus.footerTotalHeight() : systemBottomInset);
     }
 
     private void setReaderMargins(int top, int bottom) {
@@ -1131,10 +1145,6 @@ public final class MainActivity extends Activity implements Browser.Host {
             if (readingNow) {
                 readerStatus.setSystemInsets(systemTopInset, systemBottomInset);
                 readerOverlay.setSystemInsets(systemTopInset, systemBottomInset);
-                boolean textReading = !settingsOpen && screen == Screen.TEXT;
-                setReaderMargins(
-                    (!textReading || readerStyle.showTopBar()) ? readerStatus.totalHeight() : systemTopInset,
-                    (!textReading || readerStyle.showBottomBar()) ? readerStatus.footerTotalHeight() : systemBottomInset);
                 root.addView(readerStatus, new FrameLayout.LayoutParams(-1, readerStatus.totalHeight(), Gravity.TOP));
                 root.addView(readerStatus.footer(), new FrameLayout.LayoutParams(-1, readerStatus.footerTotalHeight(), Gravity.BOTTOM));
                 root.addView(eyeCareOverlay, new FrameLayout.LayoutParams(-1, -1));
@@ -1160,15 +1170,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         updateReadingTime();
         boolean textReading = !settingsOpen && screen == Screen.TEXT;
         eyeCareOverlay.setVisibility(textReading && !ink && readerStyle.eyeCare() ? View.VISIBLE : View.GONE);
-        if (readingLayout) {
-            boolean showTop = !textReading || readerStyle.showTopBar();
-            boolean showBottom = !textReading || readerStyle.showBottomBar();
-            readerStatus.setVisibility(showTop ? View.VISIBLE : View.GONE);
-            readerStatus.footer().setVisibility(showBottom ? View.VISIBLE : View.GONE);
-            setReaderMargins(
-                showTop ? readerStatus.totalHeight() : systemTopInset,
-                showBottom ? readerStatus.footerTotalHeight() : systemBottomInset);
-        }
+        if (readingLayout) updateReaderBars();
         applyReaderBrightness();
 
         boolean lightBar = !textReading || !readerStyle.isDark(ink);
@@ -1325,9 +1327,8 @@ public final class MainActivity extends Activity implements Browser.Host {
         signingIn = false;
         webRead = null;
         webReturn = back;
-        enteringLeaderboard = false;
         show(Screen.WEB, browser);
-        if (page != null || created) browser.loadUrl((page == null ? instance.base : page).toString());
+        if (page != null || created) browser.open(page == null ? instance.base : page);
     }
 
     private void openSettings() {
@@ -1361,7 +1362,7 @@ public final class MainActivity extends Activity implements Browser.Host {
         checkingUpdates = true;
         updateNotice = "";
         prefs.edit().putLong("lastUpdateCheck", now).apply();
-        if (settingsOpen) publish();
+        if (settingsOpen || screen == Screen.MORE) publish();
         IO.execute(() -> {
             try {
                 AppRelease release = AppRelease.latest();
@@ -1379,18 +1380,37 @@ public final class MainActivity extends Activity implements Browser.Host {
         if (release == null) updateNotice = "无法从 GitHub 获取更新，请稍后重试。";
         else if (newer) updateNotice = "发现新版本 " + release.version();
         else updateNotice = "已是最新版本。";
-        if (settingsOpen) publish();
-        if (!newer || !resumed || isReading() || (manual && !settingsOpen)) return;
+        if (settingsOpen || screen == Screen.MORE) publish();
+        if (!newer || !resumed || isReading() || (manual && !settingsOpen && screen != Screen.MORE)) return;
         dialog().setTitle("发现新版本 " + release.version())
             .setMessage("当前版本 " + BuildConfig.VERSION_NAME + "。从 GitHub 下载后，打开 APK 即可更新。")
             .setNegativeButton("稍后再说", null)
-            .setPositiveButton("下载 APK", (dialog, which) -> {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl())));
-                } catch (ActivityNotFoundException error) {
-                    message("未找到可打开下载链接的浏览器。");
-                }
-            }).show();
+            .setPositiveButton("下载 APK", (dialog, which) -> downloadUpdate(release)).show();
+    }
+
+    private void downloadUpdate(AppRelease release) {
+        Uri url = Uri.parse(release.downloadUrl());
+        // Android 8 and 9 require storage permission for public Downloads.
+        if (Build.VERSION.SDK_INT < 29) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, url));
+            } catch (ActivityNotFoundException error) {
+                message("未找到可打开下载链接的浏览器。");
+            }
+            return;
+        }
+        try {
+            DownloadManager.Request request = new DownloadManager.Request(url)
+                .setTitle(release.apkName())
+                .setMimeType("application/vnd.android.package-archive")
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, release.apkName())
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            getSystemService(DownloadManager.class).enqueue(request);
+            message("已开始下载，请在系统下载列表中查看。");
+        } catch (IllegalStateException | SecurityException error) {
+            Log.w("NovelsUpdates", "Cannot enqueue APK download", error);
+            message("无法启动下载，请检查系统下载管理器和存储空间。");
+        }
     }
 
     private void saveSettings(String entered, boolean enabled, boolean useVolume) {
@@ -1466,12 +1486,16 @@ public final class MainActivity extends Activity implements Browser.Host {
     private Catalog catalog() { return new Catalog(instance, transfers()); }
 
     private void loadToday() {
+        loadToday(false);
+    }
+
+    private void loadToday(boolean advance) {
         if (instance == null || switchingInstance) return;
         int request = screenVersion;
         Catalog client = catalog();
         IO.execute(() -> {
             try {
-                Map<String, Object> result = client.today();
+                Map<String, Object> result = client.today(advance);
                 onUi(() -> {
                     if (request != screenVersion) return;
                     today = result;
@@ -1799,13 +1823,21 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     private void downloadAndOpen(ReaderPage requestPage) {
-        if (instance == null || switchingInstance || downloading) return;
+        saveReaderBook(requestPage, true);
+    }
+
+    private void saveReaderBook(ReaderPage requestPage, boolean openAfterSave) {
+        if (instance == null || switchingInstance) return;
+        if (downloading) {
+            message("正在下载，请稍候。");
+            return;
+        }
         Instance requested = instance;
         Transfers client = transfers();
         int request = screenVersion;
         Screen back = returnScreen();
         downloading = true;
-        opening = "正在下载并打开…";
+        opening = openAfterSave ? "正在下载并打开…" : "正在下载…";
         publish();
         IO.execute(() -> {
             try {
@@ -1819,9 +1851,12 @@ public final class MainActivity extends Activity implements Browser.Host {
                     downloading = false;
                     opening = "";
                     if (book != null) loadShelf();
-                    if (requested == instance && request == screenVersion && !settingsOpen) {
+                    if (!openAfterSave && book != null) {
+                        message("已下载到书架 · " + book.name);
+                    } else if (requested == instance && request == screenVersion && !settingsOpen) {
                         if (book != null) openSaved(book);
-                        else showWeb(page, back);
+                        else if (openAfterSave) showWeb(page, back);
+                        else message("此预览没有可下载的原件。");
                     }
                     publish();
                 });
@@ -1851,10 +1886,6 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     @Override public void pageCommitted(String route, boolean signedIn) {
         if (screen != Screen.WEB) return;
-        if (enteringLeaderboard) {
-            leaderboardHistoryStart = browser.copyBackForwardList().getCurrentIndex();
-            enteringLeaderboard = false;
-        }
         if (route.equals("/login") && !signingIn && !loginRequired) {
             resetCatalog();
             loginRequired = true;
@@ -2197,12 +2228,16 @@ public final class MainActivity extends Activity implements Browser.Host {
             }
 
             @Override public void onSelectFolderBook(int originalIndex) {
-                readerOverlay.closeAll();
-                updateReadingOverlayState();
                 if (originalIndex < 0 || originalIndex >= cachedFolderEntries.size()) return;
                 FolderEntry entry = cachedFolderEntries.get(originalIndex);
                 Transfers client = openBook != null && canReadOnline(openBook) && hasNetwork() ? transfers() : null;
-                if (entry.cached() == null && client != null) downloadFolderBook(client, entry.remote());
+                if (entry.cached() == null && client == null) {
+                    message("请联网后下载这本书。");
+                    return;
+                }
+                readerOverlay.closeAll();
+                updateReadingOverlayState();
+                if (entry.cached() == null) downloadFolderBook(client, entry.remote());
                 else if (entry.cached() != null && openBook != null && !entry.cached().id.equals(openBook.id)) {
                     openSaved(entry.cached());
                 }
@@ -2240,8 +2275,8 @@ public final class MainActivity extends Activity implements Browser.Host {
                 readerOverlay.refreshTheme();
             }
 
-            @Override public void onRequestFolderEntries() {
-                loadTocFolderEntries();
+            @Override public void onRequestFolderEntries(String before, String after) {
+                loadTocFolderEntries(before, after);
             }
 
             @Override public void onDismissed() {
@@ -2320,64 +2355,69 @@ public final class MainActivity extends Activity implements Browser.Host {
         return local;
     }
 
-    private void loadTocFolderEntries() {
+    private void loadTocFolderEntries(String before, String after) {
         Library.Book book = openBook;
         ReaderPageView surface = textPage;
         if (book == null || surface == null) return;
         Transfers client = canReadOnline(book) && hasNetwork() ? transfers() : null;
         ReaderTocSheet sheet = readerOverlay.tocSheet();
-        sheet.setFolderEntries("正在读取书目…", Collections.emptyList());
+        int request = ++folderRequest;
+        sheet.setFolderEntries("正在读取书目…", Collections.emptyList(), null, null);
         IO.execute(() -> {
             List<Library.Book> initial;
             try {
                 initial = downloadedSiblings(book);
             } catch (IOException error) {
-                onUi(() -> updateTocFolderEntries(sheet, surface, book, Collections.singletonList(book),
-                    Collections.emptyList(), "无法读取本机书架，仅显示当前书。"));
+                onUi(() -> updateTocFolderEntries(request, sheet, surface, book, Collections.singletonList(book),
+                    null, "无法读取本机书架，仅显示当前书。"));
                 return;
             }
             String scope = client != null ? "正在加载实例目录，当前显示已下载书目。"
                 : initial.get(0).folder == null ? "此书暂无文件夹信息，仅显示当前书。" : "已下载的同文件夹书目";
-            onUi(() -> updateTocFolderEntries(sheet, surface, book, initial, Collections.emptyList(), scope));
+            if (client == null || (before == null && after == null)) {
+                onUi(() -> updateTocFolderEntries(request, sheet, surface, book, initial, null, scope));
+            }
             if (client == null || Thread.currentThread().isInterrupted()) return;
             try {
-                List<Transfers.Source> siblings = client.siblings(book);
+                Transfers.SiblingPage page = client.siblings(book, before, after);
                 List<Library.Book> downloaded = downloadedSiblings(book);
-                String status = siblings.size() == 1 ? "此文件夹没有其他可下载书目。" : "同文件夹书目共 " + siblings.size() + " 本";
-                onUi(() -> updateTocFolderEntries(sheet, surface, book, downloaded, siblings, status));
+                onUi(() -> updateTocFolderEntries(request, sheet, surface, book, downloaded, page, null));
             } catch (IOException | JSONException | IllegalArgumentException error) {
                 if (Thread.currentThread().isInterrupted()) return;
                 String reason = error instanceof Transfers.Problem ? error.getMessage() : "无法读取实例目录。";
-                onUi(() -> updateTocFolderEntries(sheet, surface, book, initial, Collections.emptyList(),
+                onUi(() -> updateTocFolderEntries(request, sheet, surface, book, initial, null,
                     reason + " 当前仅显示已下载书目。"));
             }
         });
     }
 
-    private void updateTocFolderEntries(ReaderTocSheet sheet, ReaderPageView surface, Library.Book book,
-                                        List<Library.Book> downloaded, List<Transfers.Source> remote,
-                                        String scope) {
-        if (textPage != surface || screen != Screen.TEXT) return;
+    private void updateTocFolderEntries(int request, ReaderTocSheet sheet, ReaderPageView surface, Library.Book book,
+                                        List<Library.Book> downloaded, Transfers.SiblingPage page, String status) {
+        if (request != folderRequest || textPage != surface || screen != Screen.TEXT) return;
+        boolean paged = page != null && (page.before() != null || page.after() != null);
         Map<String, FolderEntry> merged = new LinkedHashMap<>();
-        for (Transfers.Source source : remote) {
-            FolderEntry entry = new FolderEntry(null, source);
-            merged.put(entry.key(), entry);
+        if (page != null) {
+            for (Transfers.Source source : page.items()) {
+                FolderEntry entry = new FolderEntry(null, source);
+                merged.put(entry.key(), entry);
+            }
         }
         for (Library.Book cached : downloaded) {
             FolderEntry entry = new FolderEntry(cached, null);
-            merged.put(entry.key(), entry);
+            if (!paged || merged.containsKey(entry.key())) merged.put(entry.key(), entry);
         }
         List<FolderEntry> entries = new ArrayList<>(merged.values());
-        entries.sort(Comparator.comparing(FolderEntry::name, Library.filenameOrder()).thenComparing(FolderEntry::key));
+        if (page == null || entries.size() != page.items().size()) {
+            entries.sort(Comparator.comparing(FolderEntry::name, Library.filenameOrder()).thenComparing(FolderEntry::key));
+        }
+        if (page != null) status = (paged ? "本页 " : "同文件夹共 ") + entries.size() + " 本";
         cachedFolderEntries = entries;
         List<ReaderTocSheet.FolderRow> rows = new ArrayList<>();
         for (FolderEntry entry : entries) {
             boolean active = entry.cached() != null && entry.cached().id.equals(book.id);
-            String sub = entry.cached() == null ? "在线 · 点击下载后阅读"
-                : active ? "当前阅读" : "已下载到本地";
-            rows.add(new ReaderTocSheet.FolderRow(entry.name(), sub, active, entry.cached() != null));
+            rows.add(new ReaderTocSheet.FolderRow(entry.name(), active, entry.cached() != null));
         }
-        sheet.setFolderEntries(scope, rows);
+        sheet.setFolderEntries(status, rows, page == null ? null : page.before(), page == null ? null : page.after());
     }
 
     private void downloadFolderBook(Transfers client, Transfers.Source source) {
@@ -2501,7 +2541,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
         boolean canTurnPages() {
             return pages != null
-                && pages.matches(current, dp(readerStyle.paragraphSpacingDp()), readerStyle.autoFormat())
+                && pages.matches(current, dp(readerStyle.paragraphSpacingDp()))
                 && pagination == null;
         }
 
@@ -2562,15 +2602,14 @@ public final class MainActivity extends Activity implements Browser.Host {
         void measurePosition() {
             if (pages == null) return;
             float paraPx = dp(readerStyle.paragraphSpacingDp());
-            boolean justify = readerStyle.autoFormat();
-            if (pendingJump == null && pages.matches(current, paraPx, justify)) {
+            if (pendingJump == null && pages.matches(current, paraPx)) {
                 if (pagination != null) {
                     cancelPagination();
                     syncOverlayControls();
                 }
                 return;
             }
-            TextPages measured = pages.forViewport(current, paraPx, justify);
+            TextPages measured = pages.forViewport(current, paraPx);
             if (pagination != null) pagination.cancel(true);
             int version = ++paginationVersion;
             pagination = null;
@@ -2759,7 +2798,10 @@ public final class MainActivity extends Activity implements Browser.Host {
         }
         textPage.highlight = null;
         saveTextPosition(pages.position());
-        refreshPage();
+        // A page turn changes neither the shell screen nor the system bars.
+        textPage.showCurrentPage();
+        syncOverlayControls();
+        updateReadingInfo();
     }
 
     private void saveTextPosition(int offset) {
@@ -2843,7 +2885,7 @@ public final class MainActivity extends Activity implements Browser.Host {
 
     private void recordNativeOpen(Library.Book book) {
         reading.opened(book);
-        if (!canReadOnline(book)) return;
+        if (!canReadOnline(book) || !hasNetwork()) return;
         Instance openedOn = instance;
         Transfers client = transfers();
         String readId = UUID.randomUUID().toString();
@@ -2955,8 +2997,28 @@ public final class MainActivity extends Activity implements Browser.Host {
     }
 
     @Override public void download(URI url) {
-        Transfers transfers = transfers();
-        transfer(transfers, new Transfers.Source(url, null, -1));
+        // Web attachments for books must retain the same origin and folder as
+        // a native open, even when WebView sends them via DownloadListener.
+        String route = instance.route(url);
+        if (route.startsWith("/download/book/")) {
+            String id = route.substring("/download/book/".length());
+            if (!Catalog.isDocument(id)) {
+                message("无效的书目编号。");
+                return;
+            }
+            URI page = Catalog.readerPage(instance, id);
+            saveReaderBook(() -> page, false);
+        } else if (route.equals("/download/file")) {
+            Uri file = Uri.parse(url.toString());
+            if (file.getQueryParameters("path").size() != 1) {
+                message("请选择单个文件。");
+                return;
+            }
+            Catalog client = catalog();
+            saveReaderBook(() -> client.openFile(file.getQueryParameter("path")), false);
+        } else {
+            transfer(transfers(), new Transfers.Source(url, null, -1));
+        }
     }
 
     private Transfers transfers() {
@@ -3009,7 +3071,7 @@ public final class MainActivity extends Activity implements Browser.Host {
             try {
                 Library.Book book = client.save(source);
                 onUi(() -> {
-                    message("已下载到离线书库 · " + book.name);
+                    message("已下载到书架 · " + book.name);
                     if (screen == Screen.SHELF || screen == Screen.HISTORY || screen == Screen.ANALYSIS) {
                         loadShelf();
                         publish();
@@ -3059,7 +3121,7 @@ public final class MainActivity extends Activity implements Browser.Host {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { goBack(); }
 
-    private void goBack() {
+    @Override public void goBack() {
         if (settingsOpen) closeSettings();
         else if (readerPanel != null && readerPanel.isShowing()) readerPanel.dismiss();
         else if (screen == Screen.TEXT && readerOverlay.handleBack()) {
@@ -3073,17 +3135,15 @@ public final class MainActivity extends Activity implements Browser.Host {
         else if (screen == Screen.WEB && webReturn == Screen.TEXT) {
             show(Screen.TEXT, textPage);
             textPage.measurePosition();
-        } else if (screen == Screen.WEB && webReturn == Screen.LEADERBOARD) {
-            if (!enteringLeaderboard && browser.canGoBack()
-                    && browser.copyBackForwardList().getCurrentIndex() > leaderboardHistoryStart) {
-                browser.goBack();
-            } else {
-                showNative(Screen.TODAY);
-            }
         } else if (screen == Screen.WEB && (signingIn || webReturn == Screen.HISTORY
                 || webReturn == Screen.SEARCH_HISTORY)) showNative(webReturn);
-        else if (screen == Screen.WEB && browser != null && browser.canGoBack()) browser.goBack();
-        else if (screen == Screen.WEB) showNative(webReturn);
+        else if (screen == Screen.WEB) {
+            if (browser.canGoBackWithinEntry()) {
+                browser.goBack();
+            } else {
+                showNative(webReturn == Screen.LEADERBOARD ? Screen.TODAY : webReturn);
+            }
+        }
         else if (screen == Screen.DISCOVER && searchFromHistory) showNative(Screen.SEARCH_HISTORY);
         else if (screen == Screen.SHELF && currentShelfGroupId != null) {
             ShelfGroups.Group g = shelfGroups.get(currentShelfGroupId);

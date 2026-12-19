@@ -81,7 +81,7 @@ final class TextPages {
     // can be mapped to the enclosing page after a rotation or a change in text layout settings.
     private record Viewport(int width, int height, TextPaint paint, float textSize, Typeface typeface,
                             float extra, float spacing, boolean fallbackSpacing,
-                            float paragraphSpacingPx, boolean justify) {}
+                            float paragraphSpacingPx, int breakStrategy, int justificationMode) {}
 
     private final String text;
     private final Viewport viewport;
@@ -110,7 +110,7 @@ final class TextPages {
         return view.getHeight() - view.getPaddingTop() - view.getPaddingBottom();
     }
 
-    boolean matches(TextView view, float paragraphSpacingPx, boolean justify) {
+    boolean matches(TextView view, float paragraphSpacingPx) {
         return isMeasured()
             && viewport.width() == width(view)
             && viewport.height() == height(view)
@@ -119,18 +119,20 @@ final class TextPages {
             && Float.compare(viewport.extra(), view.getLineSpacingExtra()) == 0
             && Float.compare(viewport.spacing(), view.getLineSpacingMultiplier()) == 0
             && Float.compare(viewport.paragraphSpacingPx(), paragraphSpacingPx) == 0
-            && viewport.justify() == justify;
+            && viewport.breakStrategy() == view.getBreakStrategy()
+            && viewport.justificationMode() == view.getJustificationMode()
+            && viewport.fallbackSpacing() == (Build.VERSION.SDK_INT >= 28 && view.isFallbackLineSpacing());
     }
 
     // The worker operates on its own index and paint. The visible page can remain on screen.
-    TextPages forViewport(TextView view, float paragraphSpacingPx, boolean justify) {
+    TextPages forViewport(TextView view, float paragraphSpacingPx) {
         if (width(view) <= 0 || height(view) <= 0) return null;
         Viewport size = new Viewport(width(view), height(view), new TextPaint(view.getPaint()),
             view.getTextSize(), view.getTypeface(),
             view.getLineSpacingExtra(), view.getLineSpacingMultiplier(),
             Build.VERSION.SDK_INT >= 28 && view.isFallbackLineSpacing(),
-            paragraphSpacingPx, justify);
-        boolean sameSize = matches(view, paragraphSpacingPx, justify);
+            paragraphSpacingPx, view.getBreakStrategy(), view.getJustificationMode());
+        boolean sameSize = matches(view, paragraphSpacingPx);
         TextPages result = new TextPages(text, size, sameSize ? starts : Collections.singletonList(0));
         result.lastPageKnown = sameSize && lastPageKnown;
         return result;
@@ -163,14 +165,12 @@ final class TextPages {
             StaticLayout.Builder builder = StaticLayout.Builder.obtain(chunk, 0, chunk.length(),
                     viewport.paint(), viewport.width())
                 .setIncludePad(false)
-                .setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE)
+                .setBreakStrategy(viewport.breakStrategy())
+                .setJustificationMode(viewport.justificationMode())
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                 .setLineSpacing(viewport.extra(), viewport.spacing());
             if (Build.VERSION.SDK_INT >= 28) {
                 builder.setUseLineSpacingFromFallbacks(viewport.fallbackSpacing());
-            }
-            if (viewport.justify()) {
-                builder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD);
             }
             StaticLayout layout = builder.build();
             int lines = layout.getLineCount();

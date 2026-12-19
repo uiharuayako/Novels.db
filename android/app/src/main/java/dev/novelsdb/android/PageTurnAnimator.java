@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -31,7 +32,7 @@ final class PageTurnAnimator {
         int paperColor();
     }
 
-    private static final Interpolator DECEL = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+    private static final Interpolator DECEL = new PathInterpolator(0.30f, 0.80f, 0.40f, 1f);
 
     private final FrameLayout container;
     private final TextView current;
@@ -79,7 +80,7 @@ final class PageTurnAnimator {
 
         curlView = new CurlView(context);
         curlView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        curlView.setVisibility(View.GONE);
+        curlView.setVisibility(View.INVISIBLE);
 
         container.addView(dimOverlay, new FrameLayout.LayoutParams(-1, -1));
         container.addView(edgeShadow, new FrameLayout.LayoutParams(Math.round(24 * dp), -1));
@@ -183,12 +184,12 @@ final class PageTurnAnimator {
         animator = null;
         if (running != null) running.cancel();
         resetVisuals();
-        curlView.recycleBitmaps();
+        curlView.recycleBitmap();
     }
 
     private boolean prepare(int direction, ReaderStyle.FlipMode mode, float startY) {
-        if (!host.canTurn(direction)) return false;
         if (activeDirection == direction && activeMode == mode) return true;
+        if (!host.canTurn(direction)) return false;
         activeDirection = direction;
         activeMode = mode;
         startTouchY = startY;
@@ -198,25 +199,19 @@ final class PageTurnAnimator {
             int w = container.getWidth();
             int h = container.getHeight();
             if (w <= 0 || h <= 0) return false;
-            adjacent.setVisibility(View.VISIBLE);
-            adjacent.setTranslationX(0f);
-            adjacent.setTranslationY(0f);
-            adjacent.setTranslationZ(0f);
-            current.setTranslationX(0f);
-            current.setTranslationY(0f);
-            current.setTranslationZ(0f);
-            dimOverlay.setVisibility(View.INVISIBLE);
-            edgeShadow.setVisibility(View.INVISIBLE);
-            curlView.prepareBitmaps(direction > 0 ? current : adjacent,
-                direction > 0 ? adjacent : current,
-                host.paperColor(), host.isDark());
+            // Only the folding page needs a texture. The revealed page stays live below it.
+            View front = direction > 0 ? current : adjacent;
+            View back = direction > 0 ? adjacent : current;
+            curlView.prepareBitmap(front, host.paperColor(), host.isDark());
+            front.setVisibility(View.INVISIBLE);
+            back.setVisibility(View.VISIBLE);
             curlView.setVisibility(View.VISIBLE);
             curlView.setTranslationZ(6f * dp);
             return true;
         }
 
-        curlView.setVisibility(View.GONE);
-        curlView.recycleBitmaps();
+        curlView.setVisibility(View.INVISIBLE);
+        curlView.recycleBitmap();
         adjacent.setVisibility(View.VISIBLE);
         boolean horizontalShadow = mode != ReaderStyle.FlipMode.SCROLL;
         FrameLayout.LayoutParams shadowLp = (FrameLayout.LayoutParams) edgeShadow.getLayoutParams();
@@ -270,7 +265,7 @@ final class PageTurnAnimator {
                 edgeShadow.setVisibility(offset == 0f ? View.INVISIBLE : View.VISIBLE);
                 if (!host.isDark() && offset != 0f) {
                     dimOverlay.setVisibility(View.VISIBLE);
-                    dimOverlay.setAlpha(0.11f * (1f - fraction));
+                    dimOverlay.setAlpha(0.11f * (forward ? 1f - fraction : fraction));
                 } else {
                     dimOverlay.setVisibility(View.INVISIBLE);
                 }
@@ -372,6 +367,7 @@ final class PageTurnAnimator {
     private void resetVisuals() {
         activeDirection = 0;
         lastOffset = 0f;
+        current.setVisibility(View.VISIBLE);
         current.setTranslationX(0f);
         current.setTranslationY(0f);
         current.setTranslationZ(0f);
@@ -385,7 +381,7 @@ final class PageTurnAnimator {
         edgeShadow.setTranslationY(0f);
         edgeShadow.setAlpha(1f);
         edgeShadow.setVisibility(View.INVISIBLE);
-        curlView.setVisibility(View.GONE);
+        curlView.setVisibility(View.INVISIBLE);
     }
 
     @FunctionalInterface
@@ -396,11 +392,12 @@ final class PageTurnAnimator {
     private static final class CurlView extends View {
         private final float dp;
         private final Path foldPath = new Path();
-        private final Path frontAndBackPath = new Path();
+        private final Path exposed = new Path();
+        private final Path reverse = new Path();
         private final Matrix backMatrix = new Matrix();
         private final float[] matrixValues = new float[9];
         private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private final Paint backTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint reversePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Matrix shadowMatrix = new Matrix();
         private final LinearGradient castLightGrad;
@@ -419,12 +416,11 @@ final class PageTurnAnimator {
         private final PointF bezEnd2 = new PointF();
 
         private Bitmap frontBitmap;
-        private Bitmap backBitmap;
         private Canvas frontCanvas;
-        private Canvas backCanvas;
         private int paperColor = 0xFFF6F5F3;
         private boolean dark;
         private boolean ready;
+        private boolean geometryDirty;
 
         CurlView(Context context) {
             super(context);
@@ -441,7 +437,7 @@ final class PageTurnAnimator {
                 new int[] {0x55000000, 0x18000000, 0x00000000}, stops2, Shader.TileMode.CLAMP);
         }
 
-        void prepareBitmaps(View frontView, View backView, int paperColor, boolean dark) {
+        void prepareBitmap(View frontView, int paperColor, boolean dark) {
             this.paperColor = paperColor;
             this.dark = dark;
             int w = frontView.getWidth();
@@ -451,16 +447,15 @@ final class PageTurnAnimator {
                 return;
             }
             if (frontBitmap == null || frontBitmap.getWidth() != w || frontBitmap.getHeight() != h) {
-                recycleBitmaps();
+                recycleBitmap();
                 frontBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                backBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                 frontCanvas = new Canvas(frontBitmap);
-                backCanvas = new Canvas(backBitmap);
+                bitmapPaint.setShader(new BitmapShader(frontBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+                reversePaint.setShader(new BitmapShader(frontBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
             }
             frontBitmap.eraseColor(paperColor);
-            backBitmap.eraseColor(paperColor);
             frontView.draw(frontCanvas);
-            backView.draw(backCanvas);
+            frontBitmap.prepareToDraw();
             ready = true;
         }
 
@@ -476,7 +471,7 @@ final class PageTurnAnimator {
             }
             float safeX = Math.min(w - 1.5f * dp, tx);
             touch.set(safeX, safeY);
-            computeGeometry();
+            geometryDirty = true;
             invalidate();
         }
 
@@ -548,46 +543,50 @@ final class PageTurnAnimator {
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            if (!ready || frontBitmap == null || backBitmap == null) return;
+            if (!ready || frontBitmap == null) return;
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            if (touch.x <= -w * 0.88f) {
-                canvas.drawBitmap(backBitmap, 0f, 0f, null);
-                return;
+            if (touch.x <= -w * 0.88f) return;
+            // Multiple touch samples can arrive before one display frame.
+            if (geometryDirty) {
+                computeGeometry();
+                geometryDirty = false;
             }
-
-            // Build curl boundary path enclosing the folded corner (backBitmap + curled back)
             foldPath.reset();
             foldPath.moveTo(bezStart2.x, bezStart2.y);
             foldPath.quadTo(bezCtrl2.x, bezCtrl2.y, bezEnd2.x, bezEnd2.y);
             foldPath.lineTo(touch.x, touch.y);
             foldPath.lineTo(bezEnd1.x, bezEnd1.y);
             foldPath.quadTo(bezCtrl1.x, bezCtrl1.y, bezStart1.x, bezStart1.y);
-            foldPath.lineTo(corner.x, corner.y);
+            foldPath.lineTo(0f, corner.y);
+            foldPath.lineTo(0f, h - corner.y);
+            foldPath.lineTo(w, h - corner.y);
             foldPath.close();
+            canvas.drawPath(foldPath, bitmapPaint);
 
-            // 1. Draw uncurled front page outside foldPath
-            canvas.save();
-            canvas.clipOutPath(foldPath);
-            canvas.drawBitmap(frontBitmap, 0f, 0f, null);
-            canvas.restore();
+            // Split both quadratic curves at their midpoints. Each region can then
+            // be shaded directly without nested, full-screen path clips.
+            exposed.reset();
+            exposed.moveTo(bezVertex1.x, bezVertex1.y);
+            exposed.lineTo(bezVertex2.x, bezVertex2.y);
+            exposed.quadTo(w, (bezStart2.y + bezCtrl2.y) * 0.5f, bezStart2.x, bezStart2.y);
+            exposed.lineTo(corner.x, corner.y);
+            exposed.lineTo(bezStart1.x, bezStart1.y);
+            exposed.quadTo((bezStart1.x + bezCtrl1.x) * 0.5f, corner.y, bezVertex1.x, bezVertex1.y);
+            exposed.close();
 
-            // 2. Build path for the curled-back triangle & revealed under-page
-            frontAndBackPath.reset();
-            frontAndBackPath.moveTo(bezVertex1.x, bezVertex1.y);
-            frontAndBackPath.lineTo(bezVertex2.x, bezVertex2.y);
-            frontAndBackPath.lineTo(bezStart2.x, bezStart2.y);
-            frontAndBackPath.lineTo(corner.x, corner.y);
-            frontAndBackPath.lineTo(bezStart1.x, bezStart1.y);
-            frontAndBackPath.close();
+            reverse.reset();
+            reverse.moveTo(bezVertex2.x, bezVertex2.y);
+            reverse.quadTo((bezCtrl2.x + bezEnd2.x) * 0.5f, (bezCtrl2.y + bezEnd2.y) * 0.5f,
+                bezEnd2.x, bezEnd2.y);
+            reverse.lineTo(touch.x, touch.y);
+            reverse.lineTo(bezEnd1.x, bezEnd1.y);
+            reverse.quadTo((bezCtrl1.x + bezEnd1.x) * 0.5f, (bezCtrl1.y + bezEnd1.y) * 0.5f,
+                bezVertex1.x, bezVertex1.y);
+            reverse.close();
 
-            // Draw revealed next page clipped to the exposed region inside foldPath
-            canvas.save();
-            canvas.clipPath(foldPath);
-            canvas.clipPath(frontAndBackPath);
-            canvas.drawBitmap(backBitmap, 0f, 0f, null);
             // Smooth linear gradient shadow cast onto the revealed page near the curl crease
             float vx = bezVertex2.x - bezVertex1.x;
             float vy = bezVertex2.y - bezVertex1.y;
@@ -611,15 +610,10 @@ final class PageTurnAnimator {
                 grad.setLocalMatrix(shadowMatrix);
                 shadowPaint.setStyle(Paint.Style.FILL);
                 shadowPaint.setShader(grad);
-                canvas.drawRect(0f, 0f, w, h, shadowPaint);
+                canvas.drawPath(exposed, shadowPaint);
                 shadowPaint.setShader(null);
             }
-            canvas.restore();
 
-            // 3. Draw curled back side of the page (flipped across the fold axis)
-            canvas.save();
-            canvas.clipPath(foldPath);
-            canvas.clipOutPath(frontAndBackPath);
 
             float dx = corner.x - bezCtrl1.x;
             float dy = corner.y - bezCtrl2.y;
@@ -642,12 +636,12 @@ final class PageTurnAnimator {
                 backMatrix.preTranslate(-bezCtrl1.x, -bezCtrl1.y);
                 backMatrix.postTranslate(bezCtrl1.x, bezCtrl1.y);
 
-                bitmapPaint.setAlpha(dark ? 65 : 52);
-                canvas.drawColor(paperColor);
-                canvas.drawBitmap(frontBitmap, backMatrix, bitmapPaint);
-                backTintPaint.setColor(paperColor);
-                backTintPaint.setAlpha(dark ? 190 : 175);
-                canvas.drawRect(0f, 0f, w, h, backTintPaint);
+                // Fold the paper tint into the reflected text opacity in one pass.
+                shadowPaint.setColor(paperColor);
+                canvas.drawPath(reverse, shadowPaint);
+                reversePaint.getShader().setLocalMatrix(backMatrix);
+                reversePaint.setAlpha(dark ? 17 : 16);
+                canvas.drawPath(reverse, reversePaint);
 
                 // Soft paper-curvature gradient shading along the curled back face
                 if (vLen > 1f) {
@@ -668,25 +662,21 @@ final class PageTurnAnimator {
                     grad.setLocalMatrix(shadowMatrix);
                     shadowPaint.setStyle(Paint.Style.FILL);
                     shadowPaint.setShader(grad);
-                    canvas.drawRect(0f, 0f, w, h, shadowPaint);
+                    canvas.drawPath(reverse, shadowPaint);
                     shadowPaint.setShader(null);
                 }
             }
-            canvas.restore();
         }
 
-        void recycleBitmaps() {
+        void recycleBitmap() {
             ready = false;
             if (frontBitmap != null) {
                 frontBitmap.recycle();
                 frontBitmap = null;
             }
-            if (backBitmap != null) {
-                backBitmap.recycle();
-                backBitmap = null;
-            }
             frontCanvas = null;
-            backCanvas = null;
+            bitmapPaint.setShader(null);
+            reversePaint.setShader(null);
         }
     }
 }

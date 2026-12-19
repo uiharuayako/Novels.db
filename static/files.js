@@ -3,6 +3,7 @@
   const browser = document.querySelector('[data-file-browser]');
   if (!browser) return;
   const list = browser.querySelector('.files-list');
+  const heading = browser.querySelector('#files-heading');
   const crumbs = browser.querySelector('.files-breadcrumbs');
   const status = browser.querySelector('.files-status');
   const next = browser.querySelector('[data-files-next]');
@@ -36,7 +37,7 @@
     controller?.abort();
     controller = new AbortController();
     const request = ++requestNumber;
-    currentPath = path;
+    const changingDirectory = path !== currentPath;
     if (!cursor) pageNumber = 0;
     next.disabled = true;
     refresh.disabled = true;
@@ -55,7 +56,7 @@
       currentPath = data.path;
       nextCursor = data.next_cursor;
       pageNumber += 1;
-      browser.querySelector('#files-heading').textContent = data.title;
+      heading.textContent = data.title;
       crumbs.replaceChildren(...data.breadcrumbs.map(item => directoryLink(item.name, item.path, item.url)));
       parent.hidden = !data.parent;
       if (data.parent) parent.href = data.parent;
@@ -94,11 +95,23 @@
       next.hidden = !nextCursor;
       status.textContent = rows.length ? '' : nextCursor ? '本批没有可显示的条目，可继续下一页。' : pageNumber > 1 ? '已到目录末尾，没有更多可显示的条目。' : '此目录没有可显示的文件或文件夹。';
       browser.querySelector('[data-files-count]').textContent = data.path ? `第 ${pageNumber} 批 · 本页 ${rows.length} 项` : `${rows.length} 个文库目录`;
+      if (cursor || changingDirectory) {
+        heading.focus({preventScroll: true});
+        if (cursor) heading.scrollIntoView({block: 'start'});
+        else window.scrollTo(0, 0);
+      }
     } catch (error) {
       if (request !== requestNumber || error.name === 'AbortError') return;
       list.replaceChildren();
       nextCursor = null;
       next.hidden = true;
+      if (changingDirectory || !crumbs.childElementCount) {
+        heading.textContent = '无法打开目录';
+        crumbs.replaceChildren();
+        if (path) crumbs.append(directoryLink('文库根目录', '', pageURL('')));
+        parent.hidden = true;
+      }
+      currentPath = path;
       status.textContent = error.message || '目录加载失败，请重试。';
       status.dataset.error = 'true';
       retry.hidden = false;

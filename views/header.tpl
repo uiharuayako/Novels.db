@@ -6,9 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="{{app_url('/static/style.css')}}?v=reader-mobile-4">
     <link rel="stylesheet" href="{{app_url('/static/accounts.css')}}?v=admin-users-nav-2">
-    <link rel="stylesheet" href="{{app_url('/static/app-ui.css')}}?v=nav-icons-1">
+    <link rel="stylesheet" href="{{app_url('/static/app-ui.css')}}?v=result-folders-1">
     <script src="{{app_url('/static/jquery.js')}}"></script>
-    <script src="{{app_url('/static/extra.js')}}?v=history-dates-1"></script>
+    <script src="{{app_url('/static/extra.js')}}?v=search-filters-2"></script>
     <script src="{{app_url('/static/jdpicker.js')}}"></script>
     <link rel="stylesheet" href="{{app_url('/static/jdpicker.css')}}">
     <link rel="icon" type="image/svg+xml" href="{{app_url('/static/novels-db.svg')}}">

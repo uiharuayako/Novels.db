@@ -13,8 +13,19 @@ import pytest
 from accounts import (AuthenticationError, ConflictError, NotFound, SetupRequired,
                       Store, ValidationError, DAY, folder_identity)
 
-PASSWORD = "test password longer than fifteen"
-NEW_PASSWORD = "new password longer than fifteen"
+PASSWORD = "test password longer than fifteen!"
+NEW_PASSWORD = "new password longer than fifteen!"
+
+
+@pytest.mark.parametrize("password", ["abcdefg1", "abcdefg!", "1234567#", "字" * 127 + "1"])
+def test_password_combinations(store, password):
+    assert store.create_user("reader", password)
+
+
+@pytest.mark.parametrize("password", ["abc1234", "abcdefgh", "12345678", "!@#$%^&*", "abcdefg ", "a" * 128 + "1"])
+def test_invalid_passwords(store, password):
+    with pytest.raises(ValidationError):
+        store.create_user("reader", password)
 
 
 @pytest.fixture

@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -16,6 +17,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 
 final class ReaderMenuOverlay {
     interface Host {
@@ -551,8 +553,8 @@ final class ReaderMenuOverlay {
             @Override public void onDeleteBookmark(ReaderStyle.Bookmark bookmark) {
                 tocListener.onDeleteBookmark(bookmark);
             }
-            @Override public void onRequestFolderEntries() {
-                tocListener.onRequestFolderEntries();
+            @Override public void onRequestFolderEntries(String before, String after) {
+                tocListener.onRequestFolderEntries(before, after);
             }
             @Override public void onDismissed() {
                 refreshBottomTabs();
@@ -1003,19 +1005,22 @@ final class ReaderMenuOverlay {
             bottomChrome.setTranslationY(0f);
             return;
         }
-        topWrap.setAlpha(0f);
-        bottomChrome.setAlpha(0f);
-        topWrap.post(() -> {
-            if (!menuOpen) return;
-            topWrap.setTranslationY(-Math.max(dp(64), topWrap.getHeight()));
-            topWrap.setAlpha(1f);
-            topWrap.animate().translationY(0f).setDuration(190).setInterpolator(new DecelerateInterpolator()).start();
-        });
-        bottomChrome.post(() -> {
-            if (!menuOpen) return;
-            bottomChrome.setTranslationY(Math.max(dp(120), bottomChrome.getHeight()));
-            bottomChrome.setAlpha(1f);
-            bottomChrome.animate().translationY(0f).setDuration(200).setInterpolator(new DecelerateInterpolator()).start();
+        slideIn(topWrap, true, 190, () -> menuOpen);
+        slideIn(bottomChrome, false, 200, () -> menuOpen);
+    }
+
+    // Position after layout but before the first visible frame, even on first open.
+    static void slideIn(View view, boolean fromTop, int duration, BooleanSupplier isOpen) {
+        view.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                view.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (isOpen.getAsBoolean()) {
+                    view.setTranslationY(fromTop ? -view.getHeight() : view.getHeight());
+                    view.animate().translationY(0f).setDuration(duration)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+                }
+                return true;
+            }
         });
     }
 
@@ -1274,12 +1279,7 @@ final class ReaderMenuOverlay {
             moreSheet.animate().cancel();
             moreScrim.setAlpha(0f);
             moreScrim.animate().alpha(1f).setDuration(180).start();
-            moreSheet.post(() -> {
-                if (!isMoreOpen()) return;
-                moreSheet.setTranslationY(Math.max(dp(240), moreSheet.getHeight()));
-                moreSheet.animate().translationY(0f).setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator()).start();
-            });
+            slideIn(moreSheet, false, 200, this::isMoreOpen);
         }
     }
 
@@ -1321,12 +1321,7 @@ final class ReaderMenuOverlay {
             flipSheet.animate().cancel();
             flipScrim.setAlpha(0f);
             flipScrim.animate().alpha(1f).setDuration(180).start();
-            flipSheet.post(() -> {
-                if (!isFlipOpen()) return;
-                flipSheet.setTranslationY(Math.max(dp(220), flipSheet.getHeight()));
-                flipSheet.animate().translationY(0f).setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator()).start();
-            });
+            slideIn(flipSheet, false, 200, this::isFlipOpen);
         }
     }
 
@@ -1373,12 +1368,7 @@ final class ReaderMenuOverlay {
             spacingSheet.animate().cancel();
             spacingScrim.setAlpha(0f);
             spacingScrim.animate().alpha(1f).setDuration(180).start();
-            spacingSheet.post(() -> {
-                if (!isSpacingOpen()) return;
-                spacingSheet.setTranslationY(Math.max(dp(340), spacingSheet.getHeight()));
-                spacingSheet.animate().translationY(0f).setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator()).start();
-            });
+            slideIn(spacingSheet, false, 200, this::isSpacingOpen);
         }
     }
 
@@ -1476,12 +1466,7 @@ final class ReaderMenuOverlay {
             readerSettingsSheet.animate().cancel();
             readerSettingsScrim.setAlpha(0f);
             readerSettingsScrim.animate().alpha(1f).setDuration(180).start();
-            readerSettingsSheet.post(() -> {
-                if (!isReaderSettingsOpen()) return;
-                readerSettingsSheet.setTranslationY(Math.max(dp(340), readerSettingsSheet.getHeight()));
-                readerSettingsSheet.animate().translationY(0f).setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator()).start();
-            });
+            slideIn(readerSettingsSheet, false, 200, this::isReaderSettingsOpen);
         }
     }
 

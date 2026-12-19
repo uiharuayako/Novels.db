@@ -18,7 +18,7 @@ def read_password(arguments):
         return line.rstrip("\r\n")
     if not sys.stdin.isatty():
         raise ValidationError("Use --password-stdin when standard input is not a terminal")
-    password = getpass.getpass("Password (15–128 characters): ")
+    password = getpass.getpass("Password (8–128 characters, use at least two of letters, digits and symbols): ")
     if getpass.getpass("Repeat password: ") != password:
         raise ValidationError("Passwords do not match")
     return password

@@ -20,7 +20,7 @@ record AppRelease(String version) {
     private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
     private static final Pattern TAG = Pattern.compile("android-v([0-9]+\\.[0-9]+\\.[0-9]+)");
 
-    private String apkName() {
+    String apkName() {
         return "Novels.db-Android-" + version + ".apk";
     }
 

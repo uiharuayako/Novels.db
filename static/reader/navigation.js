@@ -179,9 +179,16 @@ export class ReaderNavigation {
         event.preventDefault(); this.selectTab(TABS[next]); this.el(`reader-tab-${TABS[next]}`)?.focus();
       });
     }
+    const filter = this.el('reader-toc-filter');
+    filter?.addEventListener('input', () => this.filterOutline());
+    this.el('reader-toc-current')?.addEventListener('click', () => {
+      filter.value = '';
+      this.filterOutline();
+      this.el('reader-toc-list').querySelector('[aria-current]')?.focus({ preventScroll: true });
+    });
     const submit = () => void this.search(this.el('reader-search-input')?.value || '');
     this.el('reader-search-submit')?.addEventListener('click', submit);
-    this.el('reader-search-input')?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); submit(); } });
+    this.el('reader-search-input')?.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit(); } });
     this.el('reader-return-position')?.addEventListener('click', () => void this.returnToReading());
     this.el('reader-keep-position')?.addEventListener('click', () => void this.keepReadingHere());
     this.selectTab(TABS[0]);
@@ -193,6 +200,7 @@ export class ReaderNavigation {
       if (button) { button.setAttribute('aria-selected', String(selected)); button.tabIndex = selected ? 0 : -1; button.classList.toggle('is-active', selected); }
       if (panel) panel.hidden = !selected;
     }
+    if (name === 'toc' && !this.el('reader-toc-filter')?.value) this.revealCurrent();
     if (name === 'search') this.el('reader-search-input')?.focus();
   }
   emit(extra = {}) {
@@ -215,6 +223,8 @@ export class ReaderNavigation {
     if (this.boundStage && this.scrollListener) this.boundStage.removeEventListener('scroll', this.scrollListener);
     this.boundStage = null; this.scrollListener = null;
     this.el('reader-toc-list')?.replaceChildren(); this.el('reader-search-results')?.replaceChildren();
+    if (this.el('reader-toc-filter')) this.el('reader-toc-filter').value = '';
+    if (this.el('reader-toc-tools')) this.el('reader-toc-tools').hidden = true;
     if (this.el('reader-search-input')) this.el('reader-search-input').value = '';
     this.status(''); this.emit({ loading: false, query: '' });
   }
@@ -340,6 +350,8 @@ export class ReaderNavigation {
     this.outlineGeneration += 1;
     const context = this.context();
     this.results = []; this.renderResults(); this.selectTab('search');
+    if (this.el('reader-toc-filter')) this.el('reader-toc-filter').value = '';
+    if (this.el('reader-toc-tools')) this.el('reader-toc-tools').hidden = true;
     if (this.el('reader-search-input')) this.el('reader-search-input').value = query;
     if (!query) { this.status('输入要在书中查找的文字'); return []; }
     this.status('正在搜索全书…'); this.emit({ loading: true, query });
@@ -508,12 +520,35 @@ export class ReaderNavigation {
   setActiveOutline(ordinal) {
     const changed = ordinal !== this.activeOutlineIndex;
     this.activeOutlineIndex = ordinal;
+    const current = this.el('reader-toc-current');
+    if (current) current.disabled = ordinal < 0;
     this.el('reader-toc-list')?.querySelectorAll('[data-section-index]').forEach((node, index) => {
       const active = index === ordinal;
       node.classList.toggle('is-active', active);
       if (active) node.setAttribute('aria-current', 'location'); else node.removeAttribute('aria-current');
     });
     if (changed) this.emit();
+  }
+  revealCurrent() {
+    this.el('reader-toc-list')?.querySelector('[aria-current]')?.scrollIntoView({ block: 'center' });
+  }
+  filterOutline(reposition = true) {
+    const tools = this.el('reader-toc-tools');
+    if (!tools) return;
+    tools.hidden = !this.outline.length;
+    const query = this.el('reader-toc-filter').value.trim().toLowerCase();
+    const list = this.el('reader-toc-list');
+    let count = 0;
+    for (const button of list.querySelectorAll('[data-section-index]')) {
+      button.hidden = !button.textContent.toLowerCase().includes(query);
+      if (!button.hidden) count++;
+    }
+    const status = this.el('reader-toc-status');
+    status.textContent = query ? (count ? `匹配 ${count} / ${this.outline.length} 项` : '没有匹配的章节，请换个关键词。') : '';
+    status.hidden = !query;
+    if (!reposition) return;
+    if (query) list.scrollTop = 0;
+    else if (this.tab === 'toc') this.revealCurrent();
   }
   renderOutline(emptyMessage = '当前文档没有章节标题') {
     const parent = this.el('reader-toc-list'); if (!parent) { this.updateActiveHeading(); return; }
@@ -526,6 +561,7 @@ export class ReaderNavigation {
     }
     if (!this.outline.length) { const message = this.document.createElement('p'); message.className = 'reader-navigation-empty'; message.textContent = emptyMessage; parent.append(message); }
     this.setActive(this.activeIndex);
+    this.filterOutline(false);
   }
   renderResults() {
     const parent = this.el('reader-search-results'); if (!parent) return;

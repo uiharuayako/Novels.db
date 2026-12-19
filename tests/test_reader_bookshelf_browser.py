@@ -132,8 +132,8 @@ def test_document_folder_is_above_title_and_beside_format(browser, width):
     playwright_api.expect(active_item.locator('.reader-folder-name')).to_have_text('小说 <精选> & 完结 2')
     assert active_item.locator('.reader-format-tag').bounding_box()['y'] == pytest.approx(
         active_item.locator('.reader-folder-name').bounding_box()['y'], abs=3)
-    page.get_by_role('tab', name='导航').click()
-    heading = page.get_by_role('tabpanel', name='导航').get_by_role('button', name='Chapter 2', exact=True)
+    page.get_by_role('tab', name='章节').click()
+    heading = page.get_by_role('tabpanel', name='章节').get_by_role('button', name='Chapter 2', exact=True)
     playwright_api.expect(heading).to_be_visible()
     heading.click()
     playwright_api.expect(heading).to_have_attribute('aria-current', 'location')

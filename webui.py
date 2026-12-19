@@ -1060,6 +1060,17 @@ def read_reader_token(token):
         return sharelinks.resource_payload(token)
     return appdata.token_payload(token)
 
+def truncated_udi_prefix(udi):
+    # A 128-byte Recoll prefix may end part way through a UTF-8 character.
+    # The same bytes can surface as literal escapes or a replacement character.
+    match = re.search(r'(?:\ufffd|(?:\\x[0-9a-f]{2}){1,3}).{22}\Z', udi)
+    if match:
+        prefix = udi[:match.start()]
+        if 125 <= len(prefix.encode()) < 128:
+            return prefix
+    return None
+
+
 def lookup_udi(db, config, udi, number):
     def fetch(key):
         return db.getDoc(key, number) if number else db.getDoc(key)
@@ -1068,16 +1079,9 @@ def lookup_udi(db, config, udi, number):
     if getattr(doc, 'url', ''):
         return doc
 
-    # Recoll can split a UTF-8 character before the digest of a long UDI.
-    # Recover its exact bytes from the Q term, including the entire digest.
-    # The search worker can serialize invalid bytes as literal \xNN escapes,
-    # while the in-process Recoll binding returns a replacement character.
-    match = re.search(r'(?:\ufffd|(?:\\x[0-9a-f]{2}){1,3}).{22}\Z', udi)
-    if not match:
-        return None
-    prefix = udi[:match.start()]
-    # Only scan the truncated 128-byte prefix (at most 3 bytes lost).
-    if not 125 <= len(prefix.encode()) < 128:
+    # Recover the exact bytes from the Q term, including the entire digest.
+    prefix = truncated_udi_prefix(udi)
+    if prefix is None:
         return None
     import xapian
     path = config['extradbs'][number - 1] if number else get_dbdir(config['confdir'])
@@ -1100,7 +1104,15 @@ def resolve_doc_from_result_query(resnum, query=None):
     q = query or get_query(config)
     appdata.search_event(config, q)
     rclq, db, _ = recoll_initsearch(q, config)
-    if "rcludi" in q and q["rcludi"]:
+    if q.get("rcludi") and not hasattr(db, 'getDoc'):
+        # Older Recoll bindings only expose the UDI on query results. Never
+        # substitute a different result at the old position after reindexing.
+        udi = q['rcludi']
+        prefix = truncated_udi_prefix(udi)
+        key = prefix + '\ufffd' + udi[-22:] if prefix else udi
+        hits = islice(rclq, config['maxresults'] or None)
+        doc = next((hit for hit in hits if hit.rcludi in (udi, key)), None)
+    elif q.get("rcludi"):
         # Recoll returns a truthy, empty Doc for a missing UDI. Try the
         # owning folder first so normal opens don't log misses in other DBs.
         numbers = range(len(config['extradbs']) + 1)
@@ -1176,13 +1188,13 @@ def build_reader_item(doc, config, path):
         item["manifestUrl"] = account_web.app_url(f"/api/reader/epub/{urlquote(token)}/manifest")
     return appdata.reader_metadata(item, doc=doc, config=config)
 
-def reader_directory_page(root, config, selected=None, *, recursive=True, share_token=None):
+def reader_directory_page(root, config, selected=None, *, recursive=True, share_token=None, scope=None):
     """Page around the open book, or continue from a previously returned book."""
     query = bottle.request.query
-    paged = query.get('paged') == '1'
+    paged = scope == 'siblings' or query.get('paged') == '1'
     limit = READER_DIRECTORY_PAGE_SIZE if paged else READER_FOLDER_SCAN_LIMIT
     before, after = query.get('before_id'), query.get('after_id')
-    if before and after:
+    if (before and after) or (scope == 'next' and (before or after)):
         bottle.abort(400, '请选择一个翻页方向')
     cursor = None
     if paged and (before or after):
@@ -1212,7 +1224,13 @@ def reader_directory_page(root, config, selected=None, *, recursive=True, share_
             if os.access(path, os.R_OK):
                 yield path
 
-    if cursor:
+    if scope == 'next':
+        # Native continuation needs just the current book and its successor,
+        # even when the selection is beyond the unpaged directory limit.
+        paths = [selected, *islice(candidates(selected), 1)]
+        limit = 2
+        has_previous = has_next = False
+    elif cursor:
         stream = candidates(cursor, reverse=bool(before))
         paths = list(islice(stream, limit))
         more = next(stream, None) is not None
@@ -1294,7 +1312,12 @@ def scan_reader_folder(current_doc, config, root_dir=None):
                     resume_warning = '上次阅读的文件已不在该目录中，已打开其他可用文件。'
             except (NotFound, ValidationError, OSError):
                 resume_warning = '上次阅读的文件已不可用，已打开其他可用文件。'
-    refs, page = reader_directory_page(root_dir, config, current_path)
+    scope = query.get('scope') if current_doc is not None and query.get('resume') == '0' else None
+    if scope not in ('siblings', 'next'):
+        scope = None
+    refs, page = reader_directory_page(root_dir, config, current_path, recursive=not scope, scope=scope)
+    if scope:
+        page['scope'] = scope
     if not refs and not (query.get('before_id') or query.get('after_id')):
         bottle.abort(404, '该文件夹中没有可阅读的文件')
     items = [build_reader_folder_item(ref, root_dir, config, folder_key, shelf['documentId'])
@@ -1446,8 +1469,9 @@ def get_config():
     return config
 #}}}
 #{{{ get_dirs
-def get_dirs(tops, depth):
-    v = []
+def get_dirs(tops, depth, selected=None):
+    # A previous search may refer to a directory below today's depth setting.
+    choices = {selected} if selected and selected != '<all>' else set()
     for top in tops:
         # We do the conversion to bytes here, because Python versions
         # before 3.7 won't do the right thing if the locale is C,
@@ -1456,13 +1480,18 @@ def get_dirs(tops, depth):
         dirs = [top]
         for d in range(1, depth+1):
             dirs = dirs + glob.glob(top + b'/*' * d)
-        dirs = filter(lambda f: os.path.isdir(f), dirs)
-        top_path = top.rsplit(b'/', 1)[0]
-        dirs = [w.replace(top_path+b'/', b'', 1) for w in dirs]
-        v = v + dirs
-    for i in range(len(v)):
-        v[i] = v[i].decode('utf-8', 'surrogateescape')
-    return ['<all>'] + v
+        prefix = os.path.dirname(top.rstrip(b'/')).rstrip(b'/') + b'/'
+        for path in dirs:
+            if not os.path.isdir(path):
+                continue
+            try:
+                name = path.removeprefix(prefix).decode('utf-8')
+            except UnicodeDecodeError:
+                # The Web form and the native API both send UTF-8 search terms.
+                continue
+            if name and name != '<all>':
+                choices.add(name)
+    return sorted(choices, key=lambda name: (name.lower(), name))
 #}}}
 #{{{ get_query
 def get_query(config=None, params=None):
@@ -1932,19 +1961,61 @@ def file_browser_open():
     }), 303)
 
 
-LEADERBOARD_KINDS = {'folders': '文件夹', 'files': '文件'}
+LEADERBOARD_DIRS = json.loads(os.getenv('NOVELS_LEADERBOARD_DIRS', '{}'))
+if not isinstance(LEADERBOARD_DIRS, dict) or any(
+        not os.path.isabs(path) or mode not in ('files', 'folder') for path, mode in LEADERBOARD_DIRS.items()):
+    raise ValueError('NOVELS_LEADERBOARD_DIRS requires absolute paths mapped to files or folder')
+LEADERBOARD_DIRS = {os.path.realpath(path): mode for path, mode in LEADERBOARD_DIRS.items()}
+
+
+def ranks_as_folder(folder):
+    if folder in LEADERBOARD_DIRS:
+        return LEADERBOARD_DIRS[folder] == 'folder'
+    # Include unread siblings, ignoring subtrees containing only resources.
+    count = 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.startswith('.'):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if any(get_reader_format_from_name(path) in READER_SUPPORTED_FORMATS
+                           for path in reader_paths(entry.path, recursive=True)):
+                        return False
+                elif (entry.is_file(follow_symlinks=False)
+                      and get_reader_format_from_name(entry.name) in READER_SUPPORTED_FORMATS):
+                    count += 1
+    except (PermissionError, FileNotFoundError):
+        return False
+    return count > 1
+
+
+LEADERBOARD_METRICS = {'reads': '点击榜', 'favorites': '收藏榜'}
 LEADERBOARD_PERIODS = {'all': ('总榜', None), 'day': ('一日榜', 1), 'week': ('七日榜', 7)}
 LEADERBOARD_LIMIT = 30
 
 
-def leaderboard_url(kind, period):
-    return account_web.app_url('/leaderboard') + '?' + urlencode({'kind': kind, 'period': period})
+def leaderboard_url(period, metric='reads'):
+    query = {'period': period}
+    if metric != 'reads':
+        query['metric'] = metric
+    return account_web.app_url('/leaderboard') + '?' + urlencode(query)
 
 
-def leaderboard_rows(config, kind, period, limit):
+def library_location(path, roots):
+    root = max((root for root in roots if os.path.commonpath([path, root]) == root),
+               key=len, default=None)
+    if root is None:
+        return ''
+    base = os.path.basename(root) or root
+    relative = os.path.relpath(path, root)
+    return base if relative == '.' else os.path.join(base, relative)
+
+
+def leaderboard_rows(config, period, limit, metric='reads'):
     roots = tuple(dict.fromkeys(os.path.realpath(root) for root in config['dirs']))
-    return_to = leaderboard_url(kind, period)
-    folders, folder_access, rows = {}, {}, []
+    return_to = leaderboard_url(period, metric)
+    folders, rows = {}, []
 
     def current_path(path):
         try:
@@ -1952,63 +2023,60 @@ def leaderboard_rows(config, kind, period, limit):
         except bottle.HTTPError:
             return False
 
-    def location(path):
-        root = max((root for root in roots if os.path.commonpath([path, root]) == root),
-                   key=len, default=None)
-        if root is None:
-            return ''
-        base = os.path.basename(root) or root
-        relative = os.path.relpath(path, root)
-        return base if relative == '.' else os.path.join(base, relative)
+    def folder_row(folder, count, book):
+        return dict(name=os.path.basename(folder), location=library_location(folder, roots), count=count,
+                    url=file_browser_url(folder), path=folder, grouped=True, document_id=book['id'],
+                    format=book['format'])
 
-    documents = account_store.reading_open_counts(appdata.scope(config), LEADERBOARD_PERIODS[period][1])
-    if kind == 'files':
-        # Only check files on disk until the requested number of accessible books is found.
-        documents.sort(key=lambda doc: (-doc['reads'], os.path.basename(doc['source_path']).casefold(),
-                                        doc['source_path']))
-    for document in documents:
-        if kind == 'files' and (document['reads'] < 2 or len(rows) == limit):
-            break
+    counts = account_store.bookshelf_add_counts if metric == 'favorites' else account_store.reading_open_counts
+    for document in counts(appdata.scope(config), LEADERBOARD_PERIODS[period][1]):
         path = document['source_path']
-        if (document['format'] not in READER_SUPPORTED_FORMATS or not current_path(path)
-                or not os.path.isfile(path) or not os.access(path, os.R_OK)):
-            continue
-        reads = document['reads']
-        folder = os.path.dirname(path)
-        if kind == 'files':
-            url = account_web.app_url('/reader') + '?' + urlencode({
-                'document_id': document['id'], 'return_to': return_to,
-            })
-            rows.append(dict(name=os.path.basename(path), location=location(folder), reads=reads,
-                             url=url, document_id=document['id'], format=document['format']))
-            continue
-        if folder in roots:
-            continue
-        if folder not in folder_access:
-            folder_access[folder] = current_path(folder) and os.access(folder, os.R_OK | os.X_OK)
-        if folder_access[folder]:
-            folders[folder] = folders.get(folder, 0) + reads
+        if document['format'] == 'folder':
+            # An explicit folder bookmark belongs to that folder, never to its parent or every chapter.
+            if path not in roots and current_path(path) and os.path.isdir(path) and os.access(path, os.R_OK | os.X_OK):
+                folders.setdefault(path, []).append(document)
+        elif (document['format'] in READER_SUPPORTED_FORMATS and current_path(path)
+              and os.path.isfile(path) and os.access(path, os.R_OK)):
+            folders.setdefault(os.path.dirname(path), []).append(document)
 
-    if kind == 'files':
-        return rows
-    rows = [dict(name=os.path.basename(path) or location(path), location=location(path),
-                 reads=reads, url=file_browser_url(path), path=path)
-            for path, reads in folders.items() if reads >= 2]
-    rows.sort(key=lambda row: (-row['reads'], row['name'].casefold(), row['path']))
+    for folder, books in folders.items():
+        total = sum(book[metric] for book in books)
+        if total < 2:
+            continue
+        if (folder not in roots and current_path(folder) and os.access(folder, os.R_OK | os.X_OK)
+                and ranks_as_folder(folder)):
+            # Today requires a document even when the leaderboard links to a directory.
+            book = min(books, key=lambda doc: (-doc[metric], doc['source_path']))
+            rows.append(folder_row(folder, total, book))
+            continue
+        for book in books:
+            if book[metric] < 2:
+                continue
+            path = book['source_path']
+            if book['format'] == 'folder':
+                rows.append(folder_row(path, book[metric], book))
+                continue
+            url = account_web.app_url('/reader') + '?' + urlencode({
+                'document_id': book['id'], 'return_to': return_to,
+            })
+            rows.append(dict(name=os.path.basename(path), location=library_location(folder, roots), count=book[metric],
+                             url=url, path=path, document_id=book['id'], format=book['format']))
+
+    rows.sort(key=lambda row: (-row['count'], row['name'].casefold(), row['path']))
     return rows[:limit]
 
 
 @bottle.route('/leaderboard')
 @bottle.view('leaderboard')
 def leaderboard():
-    kind = bottle.request.query.get('kind', 'folders')
+    metric = bottle.request.query.get('metric', 'reads')
     period = bottle.request.query.get('period', 'all')
-    if kind not in LEADERBOARD_KINDS or period not in LEADERBOARD_PERIODS:
+    if metric not in LEADERBOARD_METRICS or period not in LEADERBOARD_PERIODS:
         bottle.abort(400, '无效的排行榜筛选条件')
-    return dict(rows=leaderboard_rows(get_config(), kind, period, LEADERBOARD_LIMIT),
-                kinds=[(label, leaderboard_url(key, period), key == kind)
-                       for key, label in LEADERBOARD_KINDS.items()],
-                periods=[(label, leaderboard_url(kind, key), key == period)
+    return dict(rows=leaderboard_rows(get_config(), period, LEADERBOARD_LIMIT, metric), metric=metric,
+                metrics=[(label, leaderboard_url(period, key), key == metric)
+                         for key, label in LEADERBOARD_METRICS.items()],
+                periods=[(label, leaderboard_url(key, metric), key == period)
                          for key, (label, _) in LEADERBOARD_PERIODS.items()])
 
 
@@ -2092,7 +2160,8 @@ def character_lookup_upload():
 def character_lookup_open():
     query = bottle.request.query
     config = get_config()
-    scope = appdata.scope_version(config)
+    # Lookup results include folder indexes. Reader paths and IDs use the logical library.
+    scope = appdata.scope_version(lookup_config())
     lookup_store.initialize()
     mode = query.get('mode', 'book')
     if mode not in ('book', 'folder'):
@@ -2124,11 +2193,16 @@ def character_lookup_open():
 TODAY_LIMIT = 6
 
 
-def today_recommendations(config):
-    daily_date = datetime.datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+def recommendation_date():
+    return datetime.datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+
+
+def today_recommendations(config, advance=False):
+    daily_date = recommendation_date()
+    batch = account_store.random_batch(account_web.current_user()['id'], daily_date, advance)
     notices = []
     try:
-        daily = appdata.daily_recommendations(config, daily_date, TODAY_LIMIT)
+        daily = appdata.daily_recommendations(config, daily_date, TODAY_LIMIT, batch)
     except (bottle.HTTPError, sqlite3.Error):
         daily = []
         notices.append('随机推荐暂时无法加载。')
@@ -2140,9 +2214,11 @@ def today_recommendations(config):
         notices.append('搜索推荐暂时无法加载。')
     search = random.sample(candidates, TODAY_LIMIT) if len(candidates) > TODAY_LIMIT else candidates
     try:
+        ranking = leaderboard_rows(config, 'week', TODAY_LIMIT)
         ranked = [dict(document_id=row['document_id'], title=row['name'], format=row['format'],
-                       folder_name=os.path.basename(row['location']), reads=row['reads'])
-                  for row in leaderboard_rows(config, 'files', 'week', TODAY_LIMIT)]
+                       folder_name=os.path.basename(os.path.dirname(row['location']) if row.get('grouped')
+                                                    else row['location']), reads=row['count'])
+                  for row in ranking]
     except sqlite3.Error:
         ranked = []
         notices.append('排行榜推荐暂时无法加载。')
@@ -2167,8 +2243,22 @@ def today_recommendations(config):
                 card['source_query'] = book['source_query']
             elif source == 'leaderboard':
                 card['reads'] = book['reads']
-    return dict(date=daily_date, items=list(cards.values()), search_count=len(candidates),
-                notice=''.join(notices))
+                if ranking[index].get('grouped'):
+                    card['title'] = book['title']
+                    card['folder_name'] = book['folder_name']
+    return dict(date=daily_date, random_batch=batch, items=list(cards.values()), search_count=len(candidates),
+                reader_count=account_store.today_reader_count(appdata.scope(config)), notice=''.join(notices))
+
+
+@bottle.post('/recommendations/random')
+def next_random_batch():
+    account_store.random_batch(account_web.current_user()['id'], recommendation_date(), True)
+    bottle.redirect(account_web.app_url('/#random-recommendations'), 303)
+
+
+@bottle.post('/api/today/random')
+def next_random_api():
+    return json_response(today_recommendations(get_config(), advance=True))
 
 
 @bottle.get('/api/today')
@@ -2186,8 +2276,9 @@ def main():
             item['recommendation_handle'] = account_web.sign_payload(
                 {'document_id': item['document_id']}, 'recommendation-add')
     bottle.response.headers['Vary'] = 'Cookie'
-    return dict(dirs=get_dirs(config['dirs'], config['dirdepth']), query=get_query(config),
-                sorts=SORTS, config=config, today=today, leaderboard_url=leaderboard_url('files', 'week'),
+    query = get_query(config)
+    return dict(dirs=get_dirs(config['dirs'], config['dirdepth'], query['dir']), query=query,
+                sorts=SORTS, config=config, today=today, leaderboard_url=leaderboard_url('week'),
                 recommendation_refresh=secrets.token_urlsafe(8) if today['search_count'] > TODAY_LIMIT else '')
 #}}}
 #{{{ results
@@ -2240,9 +2331,8 @@ def native_page_size(config):
 @bottle.get('/api/search/options')
 def search_options_api():
     config = get_config()
-    dirs = get_dirs(config['dirs'], config['dirdepth'])
     return json_response({
-        'dirs': sorted({d for d in dirs if d != '<all>' and not re.search(r'[\ud800-\udfff]', d)}, key=str.lower),
+        'dirs': get_dirs(config['dirs'], config['dirdepth']),
         'default_sort': SORTS[config['defsortidx']][0],
         'page_size': native_page_size(config),
         'locked': bool(config['rclc_nosettings']),
@@ -2299,10 +2389,12 @@ def search_api():
     items = []
     for index, hit in enumerate(res, start=(page - 1) * page_size):
         supported = hit.get('reader_supported', False)
+        source_path = urlunquote(urlsplit(hit['source_url']).path)
         preview_only = supported and not hit['reader_resumable']
         item = {
             'title': hit['label'], 'format': hit.get('reader_format', ''),
-            'folder': folder_name(urlunquote(urlsplit(hit['source_url']).path)),
+            'folder': folder_name(source_path),
+            'folder_path': library_location(os.path.dirname(source_path), config['dirs']) if os.path.isabs(source_path) else '',
             'author': hit['author'], 'modified': timestr(hit['mtime'], '%Y-%m-%d') if hit['mtime'] else '',
             'snippet': html_unescape(hit.get('snippet', ''))[:2000],
             'document_id': hit['document_id'] if supported and not preview_only else None,
@@ -2330,8 +2422,18 @@ def results():
     res, nres, timer = search_page(config, query)
     saved_recommendations = {item['document_id'] for item in account_store.list_recommendations(
         account_web.current_user()['id'], library_key=appdata.scope(config))}
+    folder_links = {}
     for result in res:
         result['on_recommendation'] = result.get('document_id') in saved_recommendations
+        if result.get('document_id'):
+            folder = os.path.dirname(urlunquote(urlsplit(result['source_url']).path))
+            if folder not in folder_links:
+                try:
+                    folder_links[folder] = file_browser_url(file_browser_path(folder, config))
+                except bottle.HTTPError:
+                    # A single-file library grants no access to its parent.
+                    folder_links[folder] = None
+            result['folder_url'] = folder_links[folder]
     if config['maxresults'] == 0:
         config['maxresults'] = nres
     if config['perpage'] == 0:
@@ -2339,7 +2441,7 @@ def results():
     bottle.response.headers['Vary'] = 'Cookie'
     bottle.response.headers['No-Vary-Search'] = 'key-order'
     return { 'res': res, 'time': timer, 'query': query, 'dirs':
-             get_dirs(config['dirs'], config['dirdepth']),
+             get_dirs(config['dirs'], config['dirdepth'], query['dir']),
              'qs': qs, 'sorts': SORTS, 'config': config,
              'query_string': bottle.request.query_string, 'nres': nres,
              'notice': bottle.request.environ.get('recoll.notice', '') or
@@ -2360,13 +2462,17 @@ def reader():
             encoding="utf-8",
             errors="strict",
         )
-        if key not in ("mode", "resume", "resnum", "document_id", "folder_id", "return_to", "reader_search", "reader_term", "reader_page")
+        if key not in ("mode", "resume", "resnum", "rcludi", "document_id", "folder_id", "return_to",
+                       "reader_search", "reader_term", "reader_page")
     ]
     results_query_string = urlencode(search_query, doseq=True, encoding='utf-8')
-    results_url = account_web.app_url('/results') + '?' + results_query_string
     return_to = bottle.request.query.getunicode('return_to', '')
     if return_to and account_web.safe_next(return_to) == return_to:
         results_url = return_to
+    elif results_query_string and query_to_recoll_string(get_query()).strip():
+        results_url = account_web.app_url('/results') + '?' + results_query_string
+    else:
+        results_url = account_web.app_url('/')
     session = account_web.current_session()
     account = {
         'userId': account_web.current_user()['id'], 'sessionId': session['id'],

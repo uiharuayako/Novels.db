@@ -95,7 +95,7 @@ type State = {
   shelfError?: boolean;
   shelfLoading?: boolean;
   shelfNotice?: string;
-  today?: { date: string; items: TodayBook[]; notice: string };
+  today?: { canChangeRandom: boolean; readerCount?: number; date: string; items: TodayBook[]; notice: string };
   todayError?: string;
   searchParams?: SearchFilters & { query?: string };
   searchItems?: SearchHit[];
@@ -389,7 +389,7 @@ function SearchResult(props: {
               <Text style={{ ...meta(), fontWeight: "600" }}>{"#" + props.number}</Text>
             </If>
             <Text style={{ ...meta(), flex: 1, minWidth: 0, numberOfLines: 1 }}>
-              {[props.item.folder, props.item.author].filter(Boolean).join(" · ")}
+              {props.item.author}
             </Text>
             <If when={!!props.item.modified}>
               <Text style={meta()}>{props.item.modified}</Text>
@@ -399,6 +399,9 @@ function SearchResult(props: {
             </Text>
           </View>
         </View>
+        <If when={!!props.item.folder}>
+          <Text style={meta()}>{"路径：" + props.item.folder}</Text>
+        </If>
         <If when={excerpt().length > 0}>
           <Text style={{ fontSize: 12, lineHeight: 17, color: props.theme.text }}>
             {props.term && preview().includes(props.term)
@@ -524,6 +527,7 @@ function TodayCard(props: { theme: Theme; ink: boolean; book: TodayBook; filter:
 }
 
 function Today(props: {
+  nextRandom: () => void;
   theme: Theme; state: State; refresh: () => void; signIn: () => void; online: () => void;
   filter: TodayFilter; select: (filter: TodayFilter) => void;
   discover: () => void; open: (id: string) => void;
@@ -539,9 +543,15 @@ function Today(props: {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 3 }}>
           <Heading theme={props.theme}>Today</Heading>
           <Text style={{ flex: 1, fontSize: 13, color: props.theme.muted }}>{props.state.today?.date ?? ""}</Text>
+          <If when={props.filter.key === "random" && props.state.today?.canChangeRandom}>
+            <SearchLink theme={props.theme} label="换一批" press={props.nextRandom} disabled={false} />
+          </If>
           <SearchLink theme={props.theme} label="刷新" press={props.refresh}
             disabled={!props.state.today && !props.state.todayError} />
         </View>
+        <If when={props.state.today?.readerCount != null}>
+          <Text style={{ fontSize: 13, color: props.theme.muted }}>今日已有 {props.state.today?.readerCount} 人阅读</Text>
+        </If>
         <If when={props.state.todayError}>
           <TextNotice theme={props.theme} error={!props.state.loginRequired}>{props.state.todayError!}</TextNotice>
           <If when={props.state.loginRequired} else={
@@ -602,6 +612,7 @@ function Discover(props: {
 }) {
   let scroll: ScrollRef;
   const filters = signal<SearchFilters>(extractFilters(props.state.searchParams));
+  const filterError = signal("");
   let lastHostParamsKey = JSON.stringify(props.state.searchParams ?? {});
   effect(() => {
     const next = props.state.searchParams ?? {};
@@ -615,7 +626,7 @@ function Discover(props: {
   const options = signal<SearchOptions | undefined>(undefined);
   const panel = signal<"filters" | "help" | "">("");
   const loadingOptions = signal(false);
-  const filterError = signal("");
+  const optionsError = signal("");
   const count = () => Object.values(filters()).filter(Boolean).length;
   const items = () => props.state.searchLoading ? [] : props.state.searchItems ?? [];
   const number = (index: number) => props.state.searchPageSize
@@ -629,27 +640,25 @@ function Discover(props: {
     if (props.state.searchLoading) return;
     const { dir, after, before } = filters();
     const trimmed = props.query.trim();
-    if (!trimmed && !dir && !after && !before) {
+    const missing = !trimmed && !dir && !after && !before;
+    if (missing || [after, before].some((date) => date && !/^\d{4}(-\d{2}){0,2}$/.test(date))) {
       panel.set("filters");
-      filterError.set("请输入关键词，或选择文件夹/修改日期。");
+      filterError.set(missing ? "请输入关键词，或选择文件夹/修改日期。" : "日期请填写年份、年-月或年-月-日，例如 2025-03。");
+      void loadOptions();
       return;
     }
-    if ([after, before].some((date) => date && !/^\d{4}(-\d{2}){0,2}$/.test(date))) {
-      panel.set("filters");
-      filterError.set("日期请填写年份、年-月或年-月-日，例如 2025-03。");
-      return;
-    }
+    filterError.set("");
     toTop();
     props.search({ ...filters(), query: trimmed });
   };
   const loadOptions = async () => {
     if (loadingOptions() || options()) return;
     loadingOptions.set(true);
-    filterError.set("");
+    optionsError.set("");
     try {
       options.set(await host.call<SearchOptions>("novels.searchOptions"));
     } catch (error) {
-      filterError.set(error instanceof Error ? error.message : "无法获取筛选条件。");
+      optionsError.set(error instanceof Error ? error.message : "无法获取筛选条件。");
     } finally {
       loadingOptions.set(false);
     }
@@ -679,7 +688,7 @@ function Discover(props: {
             <View style={{ flexDirection: "row", alignItems: "center", padding: 4, paddingLeft: 11, gap: 7 }}>
               <Image src={searchIcon} style={{ width: 19, height: 19, tintColor: props.theme.muted }} />
               <Input accessibilityLabel="搜索书库" placeholder="搜索书名、作者或正文" value={props.query}
-                onChange={({ value }) => props.setQuery(value)} onSubmit={submit} returnKeyType="search"
+                onChange={({ value }) => { props.setQuery(value); filterError.set(""); }} onSubmit={submit} returnKeyType="search"
                 maxLength={4096} autoCapitalize="none" autoCorrect={false}
                 style={{ flex: 1, minWidth: 0, minHeight: 48, fontSize: 15, color: props.theme.text,
                   placeholderColor: props.theme.muted, backgroundColor: props.theme.chrome }} />
@@ -701,12 +710,12 @@ function Discover(props: {
               <SearchLink theme={props.theme} label="网页发现 ↗" press={props.online} />
             </View>
             <If when={panel() === "filters"}>
-              <If when={filterError() || !options()}>
+              <If when={filterError() || optionsError() || loadingOptions()}>
                 <View style={{ paddingHorizontal: 14, paddingBottom: 12, gap: 8 }}>
-                  <TextNotice theme={props.theme} error={!!filterError()}>
-                    {filterError() || "正在读取筛选条件…"}
+                  <TextNotice theme={props.theme} error={!!optionsError() || !!filterError()}>
+                    {optionsError() || filterError() || "正在读取筛选条件…"}
                   </TextNotice>
-                  <If when={!!filterError() && !loadingOptions()}>
+                  <If when={optionsError() && !props.state.loginRequired}>
                     <Action label="重试" theme={props.theme} onPress={() => void loadOptions()} />
                   </If>
                 </View>
@@ -793,16 +802,8 @@ function FileList(props: {
         <If when={props.state.directoryLoading && !props.state.directoryItems?.length}>
           <TextNotice theme={props.theme}>正在加载目录…</TextNotice>
         </If>
-        <If when={props.state.directoryError}>
-          <TextNotice theme={props.theme} error={!props.state.loginRequired}>{props.state.directoryError ?? ""}</TextNotice>
-          <If when={props.state.loginRequired} else={
-            <Action label="刷新目录" theme={props.theme} onPress={() => props.visit(props.state.directoryPath ?? "")} />
-          }>
-            <Action label="登录实例" theme={props.theme} primary onPress={props.signIn} />
-          </If>
-        </If>
-        <If when={!props.state.directoryError && props.state.loginRequired}>
-          <TextNotice theme={props.theme}>登录实例后可浏览文库文件。</TextNotice>
+        <If when={props.state.loginRequired}>
+          <TextNotice theme={props.theme}>{props.state.directoryError || "登录实例后可浏览文库文件。"}</TextNotice>
           <Action label="登录实例" theme={props.theme} primary onPress={props.signIn} />
         </If>
         <If when={props.state.directoryTitle}>
@@ -844,13 +845,16 @@ function FileList(props: {
                 onPress={() => item().kind === "directory" ? props.visit(item().path) : props.open(item().path)} />
             )}
           </Each>
-          <If when={!!props.state.directoryItems?.length && !!props.state.directoryError && !props.state.loginRequired}>
-            <TextNotice theme={props.theme} error>{props.state.directoryError ?? ""}</TextNotice>
-            <Action label="刷新目录" theme={props.theme} onPress={() => props.visit(props.state.directoryPath ?? "")} />
-          </If>
-          <If when={props.state.directoryMore}>
+          <If when={props.state.directoryMore && !props.state.directoryError}>
             <Action label={props.state.directoryLoading ? "正在加载…" : "加载更多文件"} theme={props.theme} onPress={props.more}
-              disabled={props.state.directoryLoading || !!props.state.directoryError} />
+              disabled={props.state.directoryLoading} />
+          </If>
+        </If>
+        <If when={props.state.directoryError && !props.state.loginRequired}>
+          <TextNotice theme={props.theme} error>{props.state.directoryError!}</TextNotice>
+          <Action label="刷新目录" theme={props.theme} onPress={() => props.visit(props.state.directoryPath ?? "")} />
+          <If when={props.state.directoryPath && !props.state.directoryTitle}>
+            <Action label="返回文库根目录" theme={props.theme} onPress={() => props.visit("")} />
           </If>
         </If>
       </View>
@@ -1440,7 +1444,20 @@ function HistoryPage(props: {
   );
 }
 
-function More(props: { theme: Theme; words: () => void; navigate: (page: MorePage) => void;
+function AppUpdate(props: { theme: Theme; state: State; checkUpdates: () => void }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 8 }}>
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={{ fontSize: 15, fontWeight: "600", color: props.theme.text }}>Novels.db {props.state.appVersion}</Text>
+        <TextNotice theme={props.theme}>{props.state.updateNotice || "通过 GitHub 检查更新"}</TextNotice>
+      </View>
+      <Action label={props.state.checkingUpdates ? "正在检查…" : "检查更新"} theme={props.theme}
+        onPress={props.checkUpdates} disabled={props.state.checkingUpdates} />
+    </View>
+  );
+}
+
+function More(props: { theme: Theme; state: State; checkUpdates: () => void; words: () => void; navigate: (page: MorePage) => void;
                        online: () => void; account: () => void }) {
   return (
     <Page>
@@ -1452,6 +1469,7 @@ function More(props: { theme: Theme; words: () => void; navigate: (page: MorePag
       <Entry theme={props.theme} icon={filterIcon} title="设置" onPress={() => props.navigate("settings")} />
       <Entry theme={props.theme} icon={onlineIcon} title="在线功能" detail="账号书架、历史、分享和在线阅读" onPress={props.online} />
       <Entry theme={props.theme} icon={accountIcon} title="实例账号" onPress={props.account} />
+      <AppUpdate theme={props.theme} state={props.state} checkUpdates={props.checkUpdates} />
     </Page>
   );
 }
@@ -1608,14 +1626,7 @@ function Settings(props: {
       <If when={props.state.address}>
         <Action label="返回实例首页" theme={props.theme} onPress={props.home} />
       </If>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 8 }}>
-        <View style={{ flex: 1, gap: 4 }}>
-          <Text style={{ fontSize: 15, fontWeight: "600", color: props.theme.text }}>Novels.db {props.state.appVersion}</Text>
-          <TextNotice theme={props.theme}>{props.state.updateNotice || "通过 GitHub 检查更新"}</TextNotice>
-        </View>
-        <Action label={props.state.checkingUpdates ? "正在检查…" : "检查更新"} theme={props.theme}
-          onPress={props.checkUpdates} disabled={props.state.checkingUpdates} />
-      </View>
+      <AppUpdate theme={props.theme} state={props.state} checkUpdates={props.checkUpdates} />
     </Page>
   );
 }
@@ -1745,7 +1756,7 @@ function App() {
         <Welcome theme={theme()} ink={state().ink} connect={() => navigate("settings")} />
       </If>
       <If when={isToday() && !state().switching && !!state().address}>
-        <Today theme={theme()} state={state()} refresh={() => navigate("today")} signIn={() => web("signIn")}
+        <Today nextRandom={() => call("novels.navigate", "nextRandom")} theme={theme()} state={state()} refresh={() => navigate("today")} signIn={() => web("signIn")}
           filter={todayFilter()} select={todayFilter.set}
           online={() => web("home")} discover={() => navigate("discover")} open={(id) => call("novels.openDiscovery", id)} />
       </If>
@@ -1786,7 +1797,8 @@ function App() {
           replay={(params) => { query.set(params.query); call("novels.search", params); }} open={open} manage={manage} />
       </If>
       <If when={state().screen === "more"}>
-        <More theme={theme()} words={() => web("words")} navigate={navigate}
+        <More theme={theme()} state={state()} checkUpdates={() => call("novels.checkUpdates")}
+          words={() => web("words")} navigate={navigate}
           online={() => web("online")} account={() => web("account")} />
       </If>
       <If when={state().screen === "analysis"}>

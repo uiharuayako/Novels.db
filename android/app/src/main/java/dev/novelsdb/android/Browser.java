@@ -37,6 +37,7 @@ final class Browser extends WebView {
         void readerInfoChanged(ReaderInfo info);
         boolean openReaderLink(URI page);
         void pageCommitted(String route, boolean signedIn);
+        void goBack();
         void download(URI url);
         void downloadReader();
         void pickUpload(ValueCallback<Uri[]> callback, String[] accept);
@@ -49,6 +50,7 @@ final class Browser extends WebView {
     private final String controls;
     private boolean ink;
     private int navigationVersion;
+    private int entryIndex = -1;
     private WebMessagePort readerInfoPort;
 
     Browser(MainActivity activity, Instance instance, String controls, Host host) {
@@ -87,6 +89,16 @@ final class Browser extends WebView {
         if (getUrl() != null) applyControls(getUrl());
     }
 
+    // This WebView is shared by login, settings, online reading and the leaderboard.
+    void open(URI page) {
+        entryIndex = -1;
+        loadUrl(page.toString());
+    }
+
+    boolean canGoBackWithinEntry() {
+        return entryIndex >= 0 && canGoBack() && copyBackForwardList().getCurrentIndex() > entryIndex;
+    }
+
     void turn(int direction) {
         evaluateJavascript("window.novelsAndroid?.page(" + direction + ")", null);
     }
@@ -97,7 +109,9 @@ final class Browser extends WebView {
         int navigation = navigationVersion;
         evaluateJavascript(controls + "\n", result -> {
             if (navigation != navigationVersion || !page.equals(getUrl())) return;
-            evaluateJavascript("window.novelsAndroid?.setInk(" + ink + ")", null);
+            boolean nativeBack = instance.route(url).equals("/reader") && !canGoBackWithinEntry();
+            evaluateJavascript("window.novelsAndroid?.setInk(" + ink + ");"
+                + (nativeBack ? "window.novelsAndroid?.useNativeBack()" : ""), null);
             try {
                 Object value = new JSONTokener(result).nextValue();
                 String mode = value instanceof String ? (String) value : "";
@@ -175,7 +189,8 @@ final class Browser extends WebView {
             return true;
         }
         String route = instance.route(url);
-        if (route.matches("/download/\\d+") || route.equals("/csv") || route.equals("/json")
+        if (route.matches("/download/\\d+") || route.startsWith("/download/book/") || route.equals("/download/file")
+                || route.equals("/csv") || route.equals("/json")
                 || route.equals("/character-lookup/example")) {
             offerDownload(url.toString());
             return true;
@@ -190,11 +205,13 @@ final class Browser extends WebView {
 
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             if (request.isForMainFrame()) {
-                if ("novels-reader://download".equals(request.getUrl().toString())) {
+                String target = request.getUrl().toString();
+                if ("novels-reader://download".equals(target) || "novels-reader://back".equals(target)) {
                     URI current = parse(view.getUrl());
                     String route = current == null ? "" : instance.route(current);
                     if (request.hasGesture() && (route.equals("/reader") || route.matches("/s/[A-Za-z0-9_-]{64}"))) {
-                        host.downloadReader();
+                        if (target.equals("novels-reader://back")) host.goBack();
+                        else host.downloadReader();
                     }
                     return true;
                 }
@@ -221,7 +238,10 @@ final class Browser extends WebView {
                 && !login && !route.equals("/register") && !route.equals("/account/password");
             if (route.equals("/logout") || signedIn) CookieManager.getInstance().flush();
             showedLogin = login;
-            if (!route.isEmpty()) host.pageCommitted(route, signedIn);
+            if (!route.isEmpty()) {
+                if (entryIndex < 0) entryIndex = copyBackForwardList().getCurrentIndex();
+                host.pageCommitted(route, signedIn);
+            }
         }
 
         @Override public void onPageFinished(WebView view, String url) {

@@ -1,7 +1,7 @@
 import { ReaderAccountSync, sectionReadingProgress } from './account-sync.js?v=leaderboard-1';
 import { ReaderSettings } from './settings.js';
 import { captureTextAnchor, restoreTextAnchor } from './anchors.js';
-import { ReaderNavigation, scrollToTextMatch } from './navigation.js?v=reader-tabs-1';
+import { ReaderNavigation, scrollToTextMatch } from './navigation.js?v=chapter-filter-1';
 import { ReaderExperience } from './experience.js';
 import { ChmSandboxReader } from './chm-adapter.js';
 import { ReaderBookEnd } from './continuity.js?v=directory-pages-1';
@@ -1930,7 +1930,11 @@ const updateDownloadButton = () => {
 const updateMeta = (includeName = true) => {
   if (!state.current) return;
   updateDownloadButton();
-  const parts = [state.current.author || '', includeName ? state.current.name || '' : ''].filter(Boolean);
+  const { name, author, sourceFormat, format } = state.current;
+  const title = state.current.title || name || 'Reader';
+  const suffix = '.' + (sourceFormat || format);
+  const sameName = name === title || (name?.toLowerCase().endsWith(suffix) && name.slice(0, -suffix.length) === title);
+  const parts = [author, includeName && !sameName && name].filter(Boolean);
   metaEl.innerHTML = documentMetaMarkup(state.current) + (parts.length ? `<span class="reader-document-info">${escapeHtml(parts.join(' · '))}</span>` : '');
   if (!downloadButton.hidden && state.current.sourceFormat === 'docx' && state.current.format === 'txt') {
     const original = document.createElement('a');
@@ -1939,7 +1943,7 @@ const updateMeta = (includeName = true) => {
     original.textContent = '正文模式 · 下载图文原件';
     metaEl.append(original);
   }
-  titleEl.textContent = state.current.title || state.current.name || 'Reader';
+  titleEl.textContent = title;
 };
 
 let listStart = 0;

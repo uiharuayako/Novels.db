@@ -1,5 +1,6 @@
 import json
 from hashlib import md5
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -14,8 +15,8 @@ import pytest
 from webtest import TestApp, Upload
 
 from accounts import ValidationError
-from character_lookup import PRESETS, parse_wordlist, search_terms
-from test_webui_integration import REPOSITORY, _site, client_for, identity, web_reader_data
+from character_lookup import PRESETS, indexed_documents, parse_wordlist, search_terms
+from test_webui_integration import REPOSITORY, _site, changed_query, client_for, identity, web_reader_data
 
 
 @pytest.fixture
@@ -176,6 +177,68 @@ def test_upload_literal_union_and_txt_directory_reader(lookup_site):
     alice.get(lookup_url(card.select_one('a')['href']), status=404)
 
 
+def test_lookup_open_tracks_folder_indexes_but_preserves_reader_ids(lookup_site, monkeypatch):
+    site = lookup_site
+    monkeypatch.delenv('RECOLL_WEBUI_FOLDER_CONFDIRS', raising=False)
+    alice = client_for(site, prefix='/library')
+    bob = client_for(site, 'bob', prefix='/library')
+    payload = json.dumps(dict(version=1, work='范围测试', characters=[dict(id='ayaka', name='绫华')])).encode()
+
+    def upload_and_list():
+        url = lookup_url(upload_wordlist(alice, payload).location)
+        board = wait_for_status(alice, url, '可用')
+        detail = alice.get(lookup_url(board.html.find('a', string='绫华')['href']))
+        links = {row.h3.get_text(): lookup_url(row.a['href']) for row in detail.html.select('li')}
+        assert set(links) == {'a.txt', 'b.txt', 'c.txt'}
+        return url, links
+
+    def read_book(url):
+        _, data = web_reader_data(alice, alice.get(lookup_url(url)))
+        return data['book']
+
+    def search_ids():
+        results = alice.get('/results', {'query': '绫华', 'page': 0})
+        books = (read_book(link['href']) for link in results.html.select('.search-result .app-result-primary'))
+        return {book['name']: book['documentId'] for book in books}
+
+    def check_reader(links, ids):
+        for name, link in links.items():
+            book = read_book(alice.get(link, status=303).location)
+            assert book['documentId'] == ids[name]
+            assert '绫华' in alice.get(lookup_url(book['url'])).text
+
+    old_url, old_links = upload_and_list()
+    original = search_ids()
+    assert original.keys() == old_links.keys()
+    check_reader(old_links, original)
+
+    # Keep the single index intact so the original links can be checked again.
+    child = site.books / 'other'
+    child_conf = site.root / 'child-config'
+    child_conf.mkdir()
+    (child_conf / 'recoll.conf').write_text(f'topdirs = {child}\nindexstemminglanguages = english\n')
+    config = site.config / 'recoll.conf'
+    split = site.base_config.replace(str(site.root / 'index'), str(site.root / 'main-index'))
+    config.write_text(split + f'skippedPaths = {child}\n')
+    for conf in (site.config, child_conf):
+        subprocess.run(['recollindex', '-c', str(conf)], check=True, capture_output=True, timeout=45)
+    monkeypatch.setenv('RECOLL_WEBUI_FOLDER_CONFDIRS', shlex.quote(str(child_conf)))
+    new_url, new_links = upload_and_list()
+    assert search_ids() == original
+    check_reader(new_links, original)
+    bob.get(new_links['a.txt'], status=404)
+    old_version = parse_qs(urlsplit(old_links['a.txt']).query)['version'][0]
+    alice.get(changed_query(new_links['a.txt'], version=old_version), status=404)
+    alice.get(old_url, status=404)
+    alice.get(old_links['a.txt'], status=404)
+
+    config.write_text(site.base_config)
+    monkeypatch.delenv('RECOLL_WEBUI_FOLDER_CONFDIRS')
+    alice.get(new_url, status=404)
+    alice.get(old_url)
+    check_reader(old_links, original)
+
+
 def test_maintenance_prewarms_without_a_web_request(lookup_site):
     result = subprocess.run([
         sys.executable, str(REPOSITORY / 'manage.py'), '--db', lookup_site.store.path,
@@ -263,22 +326,25 @@ def test_scoped_search_preserves_recoll_filter(lookup_site):
 
 def test_presets_publish_with_invalid_bytes_in_stored_body(lookup_site):
     import xapian
-    from recoll import recoll
 
-    index = xapian.WritableDatabase(str(lookup_site.root / 'index'), xapian.DB_OPEN)
+    dbdir = str(lookup_site.root / 'index')
+    index = xapian.WritableDatabase(dbdir, xapian.DB_OPEN)
+    target = lookup_site.books / 'unmatched.txt'
     try:
-        term = next(index.allterms(b'Q' + bytes(lookup_site.books / 'unmatched.txt'))).term
+        term = next(index.allterms(b'Q' + bytes(target))).term
+        key = md5(term).digest()
+        if not index.get_metadata(key):
+            key = f'{next(index.postlist(term)).docid:010d}'
+        assert index.get_metadata(key)
         indexed_body = '能天使'.encode() + b'\xf8' + '达达利亚'.encode()
-        index.set_metadata(md5(term).digest(), zlib.compress(indexed_body))
+        index.set_metadata(key, zlib.compress(indexed_body))
         index.commit()
     finally:
         index.close()
-    database = recoll.connect(str(lookup_site.config))
-    query = database.query()
-    query.execute('filename:unmatched.txt', fetchtext=True)
-    assert query.fetchone().text == '能天使\\xf8达达利亚'
-    query.close()
-    database.close()
+    # Recoll's own Python binding varies in how it replaces invalid bytes.
+    # Check the text actually supplied to the application's matcher.
+    options = dict(confdir=str(lookup_site.config), dbdir=dbdir, extra_dbs=[], queryfrag='')
+    assert [body for path, body, *_ in indexed_documents(options) if path == str(target)] == ['能天使\\xf8达达利亚']
 
     client = client_for(lookup_site)
     for preset, name in [('arknights', '能天使'), ('genshin', '达达利亚')]:

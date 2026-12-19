@@ -1,4 +1,18 @@
 $(document).ready(function(){
+    const filters = document.querySelector('.app-search-filters');
+    if (filters) {
+        const badge = filters.querySelector('.app-filter-count');
+        const defaults = JSON.parse(filters.dataset.defaults);
+        const fields = document.getElementById('library-search').elements;
+        const updateCount = () => {
+            const count = Object.keys(defaults).filter(key => fields[key].value !== defaults[key]).length;
+            badge.textContent = count;
+            badge.hidden = !count;
+        };
+        // The calendar dispatches a jQuery change, typed dates dispatch input.
+        $(filters).on('input change', updateCount);
+        window.addEventListener('pageshow', updateCount);
+    }
     // History replay forms carry hidden dates; only enhance the search form's date inputs.
     $('#library-search input[name="after"], #library-search input[name="before"]').not('[type="hidden"]').each(function () {
         const picker = new jdPicker(this, {

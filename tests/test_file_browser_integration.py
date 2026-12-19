@@ -49,6 +49,16 @@ def mixed_byte_names(browse_folder):
                              'alias-directory', 'alias-\\xfe.txt'})
 
 
+def test_search_folder_choices_skip_non_utf8_names_on_both_clients(site, mixed_byte_names):
+    site.store.save_settings(site.alice['id'], preferences={'dirdepth': 2})
+    client = client_for(site, prefix='/library')
+    native = client.get('/api/search/options').json['dirs']
+    assert 'books/' + mixed_byte_names['root'].name in native
+    assert not any('<folder>' in path for path in native)
+    for response in (client.get('/'), client.get('/results', {'query': 'alphatoken'})):
+        assert [opt['value'] for opt in response.html.select('#folders option')] == ['<all>', *native]
+
+
 def test_non_utf8_names_and_symlink_targets_do_not_block_siblings(site, mixed_byte_names):
     root = mixed_byte_names['root']
     expected = mixed_byte_names['unavailable'] | {'可读.txt'}
@@ -203,6 +213,45 @@ def test_reader_pages_around_late_selection_and_resumes_across_folders(site, bro
     assert resumed['items'][resumed['currentIndex']]['documentId'] == chapter['documentId']
     assert resumed['root'] == str(browse_folder)
     assert resumed['items'][resumed['currentIndex'] + 1]['documentId'] == book_id
+
+    next_query = dict(document_id=book_id, resume=0, scope='next')
+    adjacent = client.get('/api/reader/folder', next_query).json
+    assert [item['name'] for item in adjacent['items']] == ['1100.txt', '1101.txt']
+    assert not adjacent['truncated'] and adjacent['currentIndex'] == 0
+    last_id = last['items'][-1]['documentId']
+    tail = client.get('/api/reader/folder', dict(next_query, document_id=last_id)).json
+    assert [item['name'] for item in tail['items']] == ['1204.txt']
+
+    siblings = dict(next_query, scope='siblings')
+    page = client.get('/api/reader/folder', siblings).json
+    assert page['scope'] == 'siblings' and adjacent['scope'] == 'next'
+    assert page['hasPrevious'] and page['hasNext'] and not page['truncated']
+    assert page['items'][page['currentIndex']]['documentId'] == book_id
+    before = client.get('/api/reader/folder', dict(siblings, before_id=page['items'][0]['documentId'])).json
+    after = client.get('/api/reader/folder', dict(siblings, after_id=page['items'][-1]['documentId'])).json
+    assert [item['name'] for batch in (before, page, after) for item in batch['items']] == [
+        f'{i:04d}.txt' for i in range(1040, 1160)]
+    client.get('/api/reader/folder', dict(siblings, after_id=chapter['documentId']), status=400)
+    client.get('/api/reader/folder', dict(next_query, before_id=book_id), status=400)
+
+
+def test_next_book_skips_nested_folders_and_uses_volume_numbers(site, browse_folder):
+    for name in ('卷1.txt', '卷2.txt', '卷10.txt'):
+        (browse_folder / name).touch()
+    nested = browse_folder / '卷1番外'
+    nested.mkdir()
+    (nested / '正文.txt').touch()
+    client = client_for(site)
+    opened = client.get('/files/open', {'path': str(browse_folder / '卷1.txt')}, status=303)
+    query = dict(document_id=parse_qs(urlsplit(opened.location).query)['document_id'][0], resume=0)
+
+    def names(**params):
+        data = client.get('/api/reader/folder', dict(query, **params)).json
+        return [item['name'] for item in data['items']]
+
+    assert names() == ['卷1.txt', '正文.txt', '卷2.txt', '卷10.txt']
+    assert names(scope='siblings') == ['卷1.txt', '卷2.txt', '卷10.txt']
+    assert names(scope='next') == ['卷1.txt', '卷2.txt']
 
 
 def test_boundaries_cursors_and_open_revalidation(site, browse_folder):

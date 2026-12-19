@@ -9,7 +9,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
@@ -24,7 +23,7 @@ import java.util.List;
 import java.util.Locale;
 
 final class ReaderTocSheet {
-    record FolderRow(String title, String subtitle, boolean active, boolean downloaded) {}
+    record FolderRow(String title, boolean active, boolean downloaded) {}
 
     interface Listener {
         void onSelectChapter(ReaderText.Position position);
@@ -32,7 +31,7 @@ final class ReaderTocSheet {
         void onSelectBookmark(ReaderStyle.Bookmark bookmark);
         void onAddCurrentBookmark();
         void onDeleteBookmark(ReaderStyle.Bookmark bookmark);
-        void onRequestFolderEntries();
+        void onRequestFolderEntries(String before, String after);
         void onDismissed();
     }
 
@@ -54,6 +53,8 @@ final class ReaderTocSheet {
     private final LinearLayout subHeader;
     private final TextView subLeft;
     private final TextView subRight;
+    private final TextView previousPage;
+    private final TextView nextPage;
     private final View headerDivider;
     private final FrameLayout listContainer;
     private final ListView listView;
@@ -79,6 +80,7 @@ final class ReaderTocSheet {
     private String chapterStatus = "";
     private List<FolderRow> folderRows = Collections.emptyList();
     private String folderStatus = "正在读取书目…";
+    private String beforeId, afterId;
     private List<ReaderStyle.Bookmark> bookmarks = Collections.emptyList();
 
     ReaderTocSheet(Context context, ReaderStyle style, boolean ink, Listener listener) {
@@ -185,6 +187,8 @@ final class ReaderTocSheet {
         subLeft.setEllipsize(TextUtils.TruncateAt.END);
         subHeader.addView(subLeft, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        previousPage = pageButton("上一页", true);
+        nextPage = pageButton("下一页", false);
         subRight = new TextView(context);
         subRight.setTextSize(13);
         subRight.setPadding(dp(10), dp(8), 0, dp(8));
@@ -242,6 +246,20 @@ final class ReaderTocSheet {
         updateTheme(style, ink);
     }
 
+    private TextView pageButton(String label, boolean previous) {
+        TextView button = new TextView(context);
+        button.setText(label);
+        button.setTextSize(13);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setOnClickListener(v -> {
+            boolean before = previous != reverseBooks;
+            listener.onRequestFolderEntries(before ? beforeId : null, before ? null : afterId);
+        });
+        subHeader.addView(button, new LinearLayout.LayoutParams(-2, -1));
+        return button;
+    }
+
     View view() { return root; }
 
     boolean isShowing() { return showing; }
@@ -279,12 +297,7 @@ final class ReaderTocSheet {
         } else {
             scrim.setAlpha(0f);
             scrim.animate().alpha(1f).setDuration(200).start();
-            sheet.post(() -> {
-                if (!showing) return;
-                sheet.setTranslationY(Math.max(dp(400), sheet.getHeight()));
-                sheet.animate().translationY(0f).setDuration(220)
-                    .setInterpolator(new DecelerateInterpolator(1.5f)).start();
-            });
+            ReaderMenuOverlay.slideIn(sheet, false, 220, () -> showing);
         }
         scrollToActiveChapter();
     }
@@ -299,10 +312,15 @@ final class ReaderTocSheet {
         }
     }
 
-    void setFolderEntries(String status, List<FolderRow> rows) {
-        this.folderStatus = status == null ? "" : status;
-        this.folderRows = rows == null ? Collections.emptyList() : rows;
-        if (showing && activeTab == TAB_BOOKS) refreshContent();
+    void setFolderEntries(String status, List<FolderRow> rows, String before, String after) {
+        folderStatus = status;
+        folderRows = rows;
+        beforeId = before;
+        afterId = after;
+        if (showing && activeTab == TAB_BOOKS) {
+            refreshContent();
+            scrollToCurrentBook();
+        }
     }
 
     void setBookmarks(List<ReaderStyle.Bookmark> bookmarks) {
@@ -342,11 +360,12 @@ final class ReaderTocSheet {
         activeTab = tab;
         if (tab == TAB_BOOKS && !folderRequested) {
             folderRequested = true;
-            listener.onRequestFolderEntries();
+            listener.onRequestFolderEntries(null, null);
         }
         refreshContent();
         updateTheme(style, ink);
         if (tab == TAB_CHAPTERS) scrollToActiveChapter();
+        if (tab == TAB_BOOKS) scrollToCurrentBook();
     }
 
     void updateTheme(ReaderStyle style, boolean ink) {
@@ -374,6 +393,8 @@ final class ReaderTocSheet {
             }
         }
         subLeft.setTextColor(style.chromeMuted(ink));
+        previousPage.setTextColor(style.chromeText(ink));
+        nextPage.setTextColor(style.chromeText(ink));
         subRight.setTextColor(activeTab == TAB_BOOKMARKS ? style.chromeText(ink) : style.chromeMuted(ink));
         headerDivider.setBackgroundColor(style.divider(ink));
         emptyNotice.setTextColor(style.chromeMuted(ink));
@@ -390,6 +411,7 @@ final class ReaderTocSheet {
         } else if (activeTab == TAB_BOOKS) {
             reverseBooks = !reverseBooks;
             refreshContent();
+            scrollToCurrentBook();
         } else if (activeTab == TAB_BOOKMARKS) {
             listener.onAddCurrentBookmark();
         }
@@ -397,6 +419,8 @@ final class ReaderTocSheet {
 
     private void refreshContent() {
         List<DisplayRow> display = new ArrayList<>();
+        previousPage.setVisibility(activeTab == TAB_BOOKS && (reverseBooks ? afterId : beforeId) != null ? View.VISIBLE : View.GONE);
+        nextPage.setVisibility(activeTab == TAB_BOOKS && (reverseBooks ? beforeId : afterId) != null ? View.VISIBLE : View.GONE);
         if (activeTab == TAB_CHAPTERS) {
             subLeft.setText(chapterStatus.isEmpty() ? "共 " + chapters.size() + " 章" : chapterStatus);
             subRight.setText(reverseChapters ? "倒序" : "正序");
@@ -415,9 +439,7 @@ final class ReaderTocSheet {
                 int idx = reverseBooks ? (n - 1 - i) : i;
                 FolderRow row = folderRows.get(idx);
                 String pill = row.active() ? "当前阅读" : (row.downloaded() ? "已下载" : "在线");
-                String sub = row.active() || row.subtitle().equals("已下载到本地") || row.subtitle().equals("在线 · 点击下载后阅读")
-                    ? "" : row.subtitle();
-                display.add(new DisplayRow(row.title(), sub, pill, row.active(), false, idx));
+                display.add(new DisplayRow(row.title(), "", pill, row.active(), false, idx));
             }
             emptyNotice.setText(folderStatus);
         } else {
@@ -450,6 +472,18 @@ final class ReaderTocSheet {
         });
     }
 
+    private void scrollToCurrentBook() {
+        if (folderRows.isEmpty()) return;
+        for (int i = 0; i < folderRows.size(); i++) {
+            if (folderRows.get(i).active()) {
+                int pos = reverseBooks ? folderRows.size() - 1 - i : i;
+                listView.setSelectionFromTop(pos, listContainer.getHeight() / 3);
+                return;
+            }
+        }
+        listView.setSelection(0);
+    }
+
     private void onRowClicked(int pos) {
         if (pos < 0 || pos >= adapter.items.size()) return;
         DisplayRow item = adapter.items.get(pos);
@@ -476,9 +510,7 @@ final class ReaderTocSheet {
         int thumbH = fastScrollThumb.getHeight() > 0 ? fastScrollThumb.getHeight() : dp(40);
         int travel = Math.max(1, trackH - thumbH - dp(8));
         float fraction = Math.max(0f, Math.min(1f, (float) first / Math.max(1, total - visible)));
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fastScrollThumb.getLayoutParams();
-        lp.topMargin = dp(4) + Math.round(travel * fraction);
-        fastScrollThumb.setLayoutParams(lp);
+        fastScrollThumb.setTranslationY(dp(4) + travel * fraction);
     }
 
     private boolean handleFastScrollTouch(MotionEvent event) {
@@ -490,16 +522,14 @@ final class ReaderTocSheet {
             case MotionEvent.ACTION_DOWN -> {
                 draggingThumb = true;
                 fastScrollStartY = event.getRawY();
-                fastScrollStartTop = ((FrameLayout.LayoutParams) fastScrollThumb.getLayoutParams()).topMargin;
+                fastScrollStartTop = Math.round(fastScrollThumb.getTranslationY());
                 return true;
             }
             case MotionEvent.ACTION_MOVE -> {
                 if (!draggingThumb) return false;
                 int top = Math.max(dp(4), Math.min(dp(4) + travel,
                     fastScrollStartTop + Math.round(event.getRawY() - fastScrollStartY)));
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fastScrollThumb.getLayoutParams();
-                lp.topMargin = top;
-                fastScrollThumb.setLayoutParams(lp);
+                fastScrollThumb.setTranslationY(top);
                 float fraction = (float) (top - dp(4)) / travel;
                 int visible = Math.max(1, listView.getChildCount());
                 int target = Math.max(0, Math.min(total - 1, Math.round(fraction * Math.max(0, total - visible))));

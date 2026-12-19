@@ -147,7 +147,7 @@ docker compose run --rm webui python manage.py init --username admin
 docker compose up -d
 ```
 
-Initialization prompts for a 15–128 character password. On first login, change it and sign in again. Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/). Use a host reverse proxy or SSH tunnel for remote access, or set `RECOLL_WEBUI_BIND` to the host's LAN address for direct LAN access. For an HTTPS reverse proxy, set `RECOLL_WEBUI_TRUSTED_PROXIES` to the actual proxy addresses and `RECOLL_WEBUI_PROXY_SCHEME=https`. To upgrade, back up first, then run `docker compose stop webui`, `docker compose pull` and `docker compose up -d`. Recreating a container preserves the host's `state` directory.
+Initialization prompts for a password of 8–128 characters using at least two groups (letters, digits, symbols). On first login, change it and sign in again. Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/). Use a host reverse proxy or SSH tunnel for remote access, or set `RECOLL_WEBUI_BIND` to the host's LAN address for direct LAN access. For an HTTPS reverse proxy, set `RECOLL_WEBUI_TRUSTED_PROXIES` to the actual proxy addresses and `RECOLL_WEBUI_PROXY_SCHEME=https`. To upgrade, back up first, then run `docker compose stop webui`, `docker compose pull` and `docker compose up -d`. Recreating a container preserves the host's `state` directory.
 
 ### Manage the Recoll index from the web interface
 

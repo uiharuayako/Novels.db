@@ -20,7 +20,7 @@
           <label>用户名<input name="username" required pattern="[A-Za-z0-9._\-]{3,32}" maxlength="32" autocomplete="off"><small>3–32 位英文字母、数字或 . _ -，不区分大小写。</small></label>
           <label>显示名称<input name="display_name" maxlength="100"></label>
           <label>角色<select name="role"><option value="member">普通用户</option><option value="admin">管理员</option></select></label>
-          <label>初始密码<input type="password" name="password" required minlength="15" maxlength="128" autocomplete="new-password"><small>至少 15 个字符，用户首次登录时必须更换。</small></label>
+          <label>初始密码<input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"><small>8–128 个字符，且至少包含字母、数字、符号中的两类，用户首次登录时必须更换。</small></label>
           <button type="submit">创建账号</button>
         </form>
       </details>
@@ -80,7 +80,7 @@
             <form method="post" action="{{update_url}}" class="account-inline">
               <input type="hidden" name="csrf" value="{{account_csrf()}}">
               <input type="hidden" name="action" value="reset-password">
-              <label>一次性初始密码<input type="password" name="password" required minlength="15" maxlength="128" autocomplete="new-password"></label>
+              <label>一次性初始密码<input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"><small>8–128 个字符，且至少包含字母、数字、符号中的两类。</small></label>
               <button>重置并撤销所有会话</button>
             </form>
           </details>

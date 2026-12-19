@@ -15,6 +15,7 @@ import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -134,9 +135,14 @@ def _locator_key(identity):
     return hashlib.sha256(_json(identity).encode()).hexdigest()
 
 
-def _password(value, *, minimum=15):
-    if not isinstance(value, str) or not minimum <= len(value) <= 128:
-        raise ValidationError(f"Password must contain {minimum}–128 characters")
+def _password(value):
+    if not isinstance(value, str) or not 8 <= len(value) <= 128:
+        raise ValidationError("密码需为 8–128 个字符。")
+    kinds = (any(c.isalpha() for c in value),
+             any(c.isdecimal() for c in value),
+             any(unicodedata.category(c)[0] in "PS" for c in value))
+    if sum(kinds) < 2:
+        raise ValidationError("密码至少需包含字母、数字、符号中的两类。")
     return value
 
 
@@ -185,6 +191,7 @@ SHARE_SCHEMA = (
 )
 
 RECOMMENDATION_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS random_batches(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, batch INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS search_recommendations(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, document_id TEXT NOT NULL REFERENCES document_refs(id), source_query TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(user_id,document_id))",
     "CREATE INDEX IF NOT EXISTS recommendations_user ON search_recommendations(user_id,updated_at DESC)",
 )
@@ -204,10 +211,22 @@ CREATE TABLE IF NOT EXISTS activation_codes(
 CODE_AVAILABLE = "(max_accounts=0 OR used_count<max_accounts)"
 
 
-READING_OPEN_SCHEMA = (
+LEADERBOARD_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS reading_opens(id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES document_refs(id), opened_at REAL NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS latest_reader_days(
+        library_key TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day_start INTEGER NOT NULL, PRIMARY KEY(library_key,user_id))""",
     "CREATE INDEX IF NOT EXISTS reading_opens_document ON reading_opens(document_id,opened_at)",
+    """CREATE TABLE IF NOT EXISTS bookshelf_additions(
+        document_id TEXT NOT NULL REFERENCES document_refs(id), day_start INTEGER NOT NULL,
+        additions INTEGER NOT NULL, PRIMARY KEY(document_id,day_start))""",
 )
+
+
+def _reading_day_start(timestamp):
+    # 04:00 UTC+8 is 20:00 UTC on the preceding date.
+    now = int(timestamp)
+    return now - (now - 20 * 3600) % DAY
 
 
 class Store:
@@ -220,7 +239,7 @@ class Store:
         self._recommendations_initialized = False
         self._login_history_initialized = False
         self._activation_codes_initialized = False
-        self._reading_opens_initialized = False
+        self._leaderboards_initialized = False
 
     @contextlib.contextmanager
     def _connection(self, write=False):
@@ -282,7 +301,7 @@ class Store:
                     connection.execute("PRAGMA journal_mode=" + ("WAL" if _safe_wal_version() else "DELETE"))
                     connection.executescript("BEGIN IMMEDIATE;" + SCHEMA + "INSERT INTO schema_migrations VALUES (1, strftime('%s','now'));COMMIT;")
                     with connection:
-                        for statement in SHARE_SCHEMA + RECOMMENDATION_SCHEMA + READING_OPEN_SCHEMA:
+                        for statement in SHARE_SCHEMA + RECOMMENDATION_SCHEMA + LEADERBOARD_SCHEMA:
                             connection.execute(statement)
                 finally:
                     connection.close()
@@ -538,7 +557,7 @@ class Store:
     def register_user(self, username, password, activation_code="", address=""):
         self._registration_attempt(address)
         username = _username(username)
-        password = _password(password, minimum=10)
+        password = _password(password)
         if not isinstance(activation_code, str) or len(activation_code) > 128:
             raise ValidationError("Activation code must contain at most 128 characters")
         code_id = self._verify_registration_code(self._registration_config(), activation_code)
@@ -598,6 +617,8 @@ class Store:
 
     def update_user(self, actor_id, target_id, action, **values):
         action = {"set-role": "role", "reset_password": "reset-password", "set_role": "role"}.get(action, action)
+        if action == "delete":
+            self._ensure_leaderboards()  # Backfill before the account's shelf is removed.
         if action not in {"role", "enable", "disable", "delete", "reset-password", "update"}:
             raise ValidationError("Unknown account action")
         password_hash = PASSWORDS.hash(_password(values.get("password", values.get("new_password")))) if action == "reset-password" else None
@@ -981,12 +1002,26 @@ class Store:
         if self._recommendations_initialized:
             return
         with self._connection() as connection:
-            exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_recommendations'").fetchone()
-        if not exists:
+            tables = connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+                "AND name IN ('random_batches','search_recommendations')").fetchone()[0]
+        if tables != 2:
             with self._connection(write=True) as connection:
                 for statement in RECOMMENDATION_SCHEMA:
                     connection.execute(statement)
         self._recommendations_initialized = True
+
+    def random_batch(self, user_id, day, advance=False):
+        self._ensure_recommendations()
+        with self._connection(write=advance) as connection:
+            if advance:
+                connection.execute(
+                    "INSERT INTO random_batches(user_id,day,batch) VALUES (?,?,1) "
+                    "ON CONFLICT(user_id) DO UPDATE SET day=excluded.day, "
+                    "batch=CASE WHEN day=excluded.day THEN batch+1 ELSE 1 END", (user_id, day))
+            row = connection.execute("SELECT batch FROM random_batches WHERE user_id=? AND day=?",
+                                     (user_id, day)).fetchone()
+            return row[0] if row else 0
 
     def _save_recommendations(self, connection, user_id, document_ids, source_query):
         if not isinstance(source_query, str) or not isinstance(document_ids, (list, tuple)):
@@ -1125,36 +1160,74 @@ class Store:
             condition = "(" + condition + ") AND NOT " + _shelf_protects_folder(table)
         connection.execute("DELETE FROM " + table + " WHERE user_id=? AND " + condition + " AND rowid NOT IN (SELECT rowid FROM " + table + " WHERE user_id=? AND " + condition + " ORDER BY " + time_key + " DESC,rowid DESC LIMIT ?)", (user_id, user_id, count))
 
-    def _ensure_reading_opens(self):
-        if self._reading_opens_initialized:
+    def _ensure_leaderboards(self):
+        if self._leaderboards_initialized:
             return
         with self._connection(write=True) as connection:
-            for statement in READING_OPEN_SCHEMA:
+            # Check under the write lock so multiple workers backfill existing shelves only once.
+            backfill = not connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bookshelf_additions'").fetchone()
+            for statement in LEADERBOARD_SCHEMA:
                 connection.execute(statement)
-        self._reading_opens_initialized = True
+            if backfill:
+                connection.create_function("reading_day_start", 1, _reading_day_start)
+                connection.execute("""
+                    INSERT INTO bookshelf_additions(document_id,day_start,additions)
+                    SELECT document_id,reading_day_start(added_at),COUNT(*) FROM bookshelf GROUP BY 1,2
+                """)
+        self._leaderboards_initialized = True
 
     @staticmethod
-    def _record_reading_open(connection, document_id, read_id, now):
+    def _record_reading_open(connection, document_id, read_id, now, user_id):
         if not isinstance(read_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", read_id):
             raise ValidationError("无效读次回执")
-        connection.execute(
+        inserted = connection.execute(
             "INSERT INTO reading_opens VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
             (read_id, document_id, now))
 
-    def record_reading_open(self, document_id, read_id):
-        self._ensure_reading_opens()
+        if inserted.rowcount and user_id is not None:
+            connection.execute("""
+                INSERT INTO latest_reader_days(library_key,user_id,day_start)
+                SELECT library_key,?,? FROM document_refs WHERE id=?
+                ON CONFLICT(library_key,user_id) DO UPDATE SET day_start=excluded.day_start
+                WHERE excluded.day_start > latest_reader_days.day_start
+            """, (user_id, _reading_day_start(now), document_id))
+
+    def today_reader_count(self, library_key):
+        self._ensure_leaderboards()
+        with self._connection() as connection:
+            return connection.execute(
+                "SELECT COUNT(*) FROM latest_reader_days WHERE library_key=? AND day_start=?",
+                (library_key, _reading_day_start(time.time()))).fetchone()[0]
+
+    def record_reading_open(self, document_id, read_id, user_id=None):
+        self._ensure_leaderboards()
         with self._connection(write=True) as connection:
-            self._record_reading_open(connection, document_id, read_id, time.time())
+            self._record_reading_open(connection, document_id, read_id, time.time(), user_id)
 
     def reading_open_counts(self, library_key, days=None):
-        self._ensure_reading_opens()
-        opened_after = " AND o.opened_at>=?" if days is not None else ""
-        arguments = (library_key,) if days is None else (library_key, time.time() - days * DAY)
+        return self._leaderboard_counts(library_key, days, "o.opened_at", """
+            SELECT d.id,d.source_path,d.format,COUNT(*) AS reads
+            FROM document_refs d JOIN reading_opens o ON o.document_id=d.id WHERE d.library_key=?
+        """)
+
+    def bookshelf_add_counts(self, library_key, days=None):
+        # Saved container members have no standalone reader link.
+        return self._leaderboard_counts(library_key, days, "a.day_start", """
+            SELECT d.id,d.source_path,d.format,SUM(a.additions) AS favorites
+            FROM document_refs d JOIN bookshelf_additions a ON a.document_id=d.id
+            WHERE d.library_key=? AND d.ipath=''
+        """)
+
+    def _leaderboard_counts(self, library_key, days, time_column, query):
+        self._ensure_leaderboards()
+        arguments = (library_key,)
+        if days is not None:
+            query += f" AND {time_column}>=?"
+            day_start = _reading_day_start(time.time())
+            arguments += (day_start - (days - 1) * DAY,)
         with self._connection() as connection:
-            return [dict(row) for row in connection.execute(
-                "SELECT d.id,d.source_path,d.format,COUNT(*) AS reads FROM document_refs d "
-                "JOIN reading_opens o ON o.document_id=d.id WHERE d.library_key=?" +
-                opened_after + " GROUP BY d.id", arguments)]
+            return [dict(row) for row in connection.execute(query + " GROUP BY d.id", arguments)]
 
     def open_reading(self, user_id, document_id, reading_epoch, progress_epoch, folder_key=None, read_id=None):
         _integer(reading_epoch)
@@ -1162,7 +1235,7 @@ class Store:
         if folder_key is not None and (not isinstance(folder_key, str) or not folder_key or len(folder_key) > 4096):
             raise ValidationError("Invalid folder identity")
         if read_id is not None:
-            self._ensure_reading_opens()
+            self._ensure_leaderboards()
         now = time.time()
         with self._connection(write=True) as connection:
             self._require_user(connection, user_id)
@@ -1171,7 +1244,7 @@ class Store:
             if not document:
                 raise NotFound("Document not found")
             if read_id is not None:
-                self._record_reading_open(connection, document_id, read_id, now)
+                self._record_reading_open(connection, document_id, read_id, now, user_id)
             reading_valid = settings["reading_history_enabled"] and reading_epoch == settings["reading_epoch"]
             progress_valid = settings["progress_sync_enabled"] and progress_epoch == settings["progress_epoch"]
             if reading_valid:
@@ -1326,15 +1399,24 @@ class Store:
             return connection.execute("SELECT 1 FROM folder_resume WHERE user_id=? LIMIT 1", (user_id,)).fetchone() is not None
 
     def add_to_shelf(self, user_id, document_id):
-        now = time.time()
+        self._ensure_leaderboards()
         with self._connection(write=True) as connection:
             self._require_user(connection, user_id)
             if not connection.execute("SELECT 1 FROM document_refs WHERE id=?", (document_id,)).fetchone():
                 raise NotFound("Document not found")
-            connection.execute("INSERT INTO bookshelf VALUES(?,?,?,?) ON CONFLICT(user_id,document_id) DO NOTHING", (user_id, document_id, now, now))
+            now = time.time()
+            added = connection.execute(
+                "INSERT INTO bookshelf VALUES(?,?,?,?) ON CONFLICT(user_id,document_id) DO NOTHING",
+                (user_id, document_id, now, now))
+            if added.rowcount:
+                connection.execute("""
+                    INSERT INTO bookshelf_additions(document_id,day_start,additions) VALUES(?,?,1)
+                    ON CONFLICT(document_id,day_start) DO UPDATE SET additions=additions+1
+                """, (document_id, _reading_day_start(now)))
         return {"document_id": document_id, "on_shelf": True}
 
     def remove_from_shelf(self, user_id, document_id):
+        self._ensure_leaderboards()
         with self._connection(write=True) as connection:
             self._require_user(connection, user_id)
             if not connection.execute("DELETE FROM bookshelf WHERE user_id=? AND document_id=?", (user_id, document_id)).rowcount:
@@ -1396,7 +1478,7 @@ class Store:
         self._ensure_shares()
         self._ensure_recommendations()
         self._ensure_login_history()
-        self._ensure_reading_opens()
+        self._ensure_leaderboards()
         now, removed = time.time(), {}
         # Bounded batches keep each transaction short; the scheduler is the single caller.
         tasks = [("sessions", "revoked_at IS NOT NULL OR idle_expires_at<=? OR absolute_expires_at<=?", (now, now)), ("search_history", "(status='success' AND completed_at<=?) OR (status!='success' AND created_at<=?)", (now - 90 * DAY, now - DAY)), ("reading_history", "last_opened_at<=?", (now - 180 * DAY,)), ("reading_progress", "updated_at<=? AND NOT " + _shelf_protects_progress("reading_progress"), (now - 365 * DAY,)), ("folder_resume", "updated_at<=? AND NOT " + _shelf_protects_folder("folder_resume"), (now - 365 * DAY,)), ("login_throttle", "expires_at<=?", (now,))]
@@ -1411,7 +1493,7 @@ class Store:
                     if count < 250:
                         break
             with self._connection(write=True) as connection:
-                removed["document_refs"] = connection.execute("DELETE FROM document_refs WHERE id IN (SELECT d.id FROM document_refs d WHERE last_verified_at<? AND NOT EXISTS(SELECT 1 FROM reading_history r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_progress p WHERE p.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM folder_resume f WHERE f.last_document_id=d.id) AND NOT EXISTS(SELECT 1 FROM bookshelf b WHERE b.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM search_recommendations r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_opens o WHERE o.document_id=d.id) AND NOT " + _share_protects_document("d") + " LIMIT 250)", (now - DAY,)).rowcount
+                removed["document_refs"] = connection.execute("DELETE FROM document_refs WHERE id IN (SELECT d.id FROM document_refs d WHERE last_verified_at<? AND NOT EXISTS(SELECT 1 FROM reading_history r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_progress p WHERE p.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM folder_resume f WHERE f.last_document_id=d.id) AND NOT EXISTS(SELECT 1 FROM bookshelf b WHERE b.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM search_recommendations r WHERE r.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM reading_opens o WHERE o.document_id=d.id) AND NOT EXISTS(SELECT 1 FROM bookshelf_additions a WHERE a.document_id=d.id) AND NOT " + _share_protects_document("d") + " LIMIT 250)", (now - DAY,)).rowcount
         return removed
 
     def backup(self, path):
@@ -1471,7 +1553,7 @@ class Store:
                 self._recommendations_initialized = False
                 self._login_history_initialized = False
                 self._activation_codes_initialized = False
-                self._reading_opens_initialized = False
+                self._leaderboards_initialized = False
             except sqlite3.DatabaseError as exc:
                 raise ValidationError("Backup is not a valid application database") from exc
             finally:

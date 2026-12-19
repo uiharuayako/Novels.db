@@ -159,15 +159,21 @@ def test_search_reading_entry_and_responsive_chrome(site, width):
         assert box['y'] >= 0 and box['y'] < 900
         calendar.locator('td.selectable_day').first.click()
         assert page.locator('#search-before').input_value()
+        badge = page.locator('.app-filter-count')
+        assert badge.is_visible() and badge.text_content() == '1'
         page.locator('#search-before').fill('')
+        assert badge.is_hidden()
         page.keyboard.press('Tab')
         page.locator('#search-sort').select_option('filename')
         page.locator('#search-order').select_option('1')
+        assert badge.text_content() == '2'
         page.get_by_role('button', name='搜索文库').click()
         page.wait_for_url('**/results?**')
         assert page.locator('#found b').text_content() == '3'
         assert page.locator('#search-sort').input_value() == 'filename'
         assert page.locator('#search-order').input_value() == '1'
+        assert badge.is_visible() and badge.text_content() == '2'
+        assert page.locator('.app-search-filters').evaluate('node => node.open')
         assert page.locator('.search-result-title').count() == 1
         assert '/library/results?' in page.locator('.pages a').first.get_attribute('href')
         assert page.locator('.search-result-links > a').first.is_visible()

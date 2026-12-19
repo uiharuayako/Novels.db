@@ -40,7 +40,7 @@
 | --- | --- |
 | 全文检索 | 使用 Recoll 查询语法、短语、目录与日期筛选；查看命中摘要，导出 CSV / JSON。 |
 | 词库速查 | 按角色的命中文件数浏览原神、明日方舟文档，或上传自己的 JSON 词库。 |
-| 每日推荐 | Web 首页和 Android 的 Today 将随机推荐、个人搜索推荐和文件七日榜合并为一张书单，可按来源筛选。 |
+| 每日推荐 | Web 首页和 Android 的 Today 将随机推荐、个人搜索推荐和小说七日榜合并为一张书单，可按来源筛选。 |
 | 个人书架 | 收藏单本或整个文件夹，在网格、列表之间切换，继续上次的阅读。 |
 | 连续阅读 | 在浏览器中阅读 TXT、EPUB、PDF 等格式，使用目录、书内搜索、排版设置与专注模式。 |
 | 单本下载 | 登录后在文件浏览、搜索结果或阅读器工具栏下载原文件。文件夹阅读时只下载当前打开的一本。 |
@@ -148,7 +148,7 @@ docker compose run --rm webui python manage.py init --username admin
 docker compose up -d
 ```
 
-初始化要求输入 15–128 个字符的密码，首次登录后须改密并重新登录。打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)。远程访问可通过宿主机反向代理或 SSH 隧道；直接提供局域网访问时将 `RECOLL_WEBUI_BIND` 改为部署主机地址。HTTPS 反向代理使用 `RECOLL_WEBUI_TRUSTED_PROXIES`、`RECOLL_WEBUI_PROXY_SCHEME=https`，只信任实际代理地址。升级时先备份，然后 `docker compose stop webui`、`docker compose pull`、`docker compose up -d`；重建容器会保留宿主机 `state`。
+初始化要求输入 密码（8–128 个字符，且至少包含字母、数字、符号中的两类），首次登录后须改密并重新登录。打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)。远程访问可通过宿主机反向代理或 SSH 隧道；直接提供局域网访问时将 `RECOLL_WEBUI_BIND` 改为部署主机地址。HTTPS 反向代理使用 `RECOLL_WEBUI_TRUSTED_PROXIES`、`RECOLL_WEBUI_PROXY_SCHEME=https`，只信任实际代理地址。升级时先备份，然后 `docker compose stop webui`、`docker compose pull`、`docker compose up -d`；重建容器会保留宿主机 `state`。
 
 ### 从网页管理 Recoll 索引
 

@@ -1,5 +1,6 @@
-%import re
-%active_filters = sum(bool(query.get(key)) for key in ('after', 'before')) + int(query.get('dir', '<all>') not in ('', '<all>'))
+%import json
+%defaults = dict(dir='<all>', after='', before='', sort=sorts[config['defsortidx']][0], ascending='0')
+%active_filters = sum(str(query[key]) != value for key, value in defaults.items())
 <section id="searchbox" aria-label="文库搜索">
 <form id="library-search" action="{{app_url('/search')}}" method="post" role="search">
   <input type="hidden" name="csrf" value="{{account_csrf()}}">
@@ -28,12 +29,13 @@
     <button type="submit" class="app-button app-search-submit">搜索文库<span aria-hidden="true"> →</span></button>
   </div>
   <div class="app-search-options">
-    <details class="app-search-filters" {{'open' if active_filters else ''}}>
+    <details class="app-search-filters" data-defaults="{{json.dumps(defaults)}}" {{'open' if active_filters else ''}}>
       <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>筛选与排序<span class="app-filter-count" {{'' if active_filters else 'hidden'}}>{{active_filters}}</span><span class="app-details-chevron" aria-hidden="true">⌄</span></summary>
       <div class="app-filter-fields">
         <label class="app-filter-folder" for="folders">所在文件夹<select id="folders" name="dir">
-        %for d in sorted(dirs, key=str.lower):
-          <option {{'selected' if d == query['dir'] else ''}} value="{{d}}">{{'全部文件夹（所有索引库）' if d == '<all>' else '　' * d.count('/') + re.sub('.+/', '', d)}}</option>
+          <option value="&lt;all&gt;" {{'selected' if query['dir'] == '<all>' else ''}}>全部文件夹（所有索引库）</option>
+        %for d in dirs:
+          <option {{'selected' if d == query['dir'] else ''}} value="{{d}}">{{d}}</option>
         %end
         </select></label>
         <fieldset class="app-filter-dates"><legend>修改日期 <small>年 / 年-月 / 年-月-日</small></legend><div class="date-range"><label class="app-sr-only" for="search-after">起始日期</label><input id="search-after" name="after" value="{{query['after']}}" placeholder="起始日期" autocomplete="off"><span>至</span><label class="app-sr-only" for="search-before">截止日期</label><input id="search-before" name="before" value="{{query['before']}}" placeholder="截止日期" autocomplete="off"></div></fieldset>

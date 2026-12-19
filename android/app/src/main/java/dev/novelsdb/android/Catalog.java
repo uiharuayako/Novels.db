@@ -33,8 +33,14 @@ final class Catalog {
         this.transfers = transfers;
     }
 
-    Map<String, Object> today() throws IOException, JSONException {
-        JSONObject data = transfers.readJson(instance.base.resolve("api/today"));
+    Map<String, Object> today(boolean advance) throws IOException, JSONException {
+        JSONObject data;
+        if (advance) {
+            String csrf = transfers.readJson(instance.base.resolve("api/account")).getString("csrf");
+            data = transfers.requestJson(instance.base.resolve("api/today/random"), new JSONObject(), csrf);
+        } else {
+            data = transfers.readJson(instance.base.resolve("api/today"));
+        }
         JSONArray raw = data.getJSONArray("items");
         List<Map<String, Object>> items = new ArrayList<>();
         for (int i = 0; i < raw.length(); i++) {
@@ -54,6 +60,8 @@ final class Catalog {
             items.add(item);
         }
         Map<String, Object> today = new HashMap<>();
+        today.put("canChangeRandom", data.has("random_batch"));
+        if (data.has("reader_count")) today.put("readerCount", data.getInt("reader_count"));
         today.put("date", data.getString("date"));
         today.put("notice", data.getString("notice"));
         today.put("items", items);
@@ -151,7 +159,8 @@ final class Catalog {
             item.put("key", page + ":" + i);
             item.put("title", row.getString("title"));
             item.put("format", text(row, "format"));
-            item.put("folder", text(row, "folder"));
+            String path = text(row, "folder_path");
+            item.put("folder", path.isEmpty() ? text(row, "folder") : path);
             item.put("modified", text(row, "modified"));
             item.put("author", text(row, "author"));
             item.put("snippet", text(row, "snippet"));

@@ -59,9 +59,18 @@ def test_recommendation_controls_and_refresh(site, width):
         random.click()
         daily_ids = cards.evaluate_all('nodes => nodes.map(node => node.dataset.documentId)')
         assert len(set(daily_ids)) == 5
+
         # The selected filter and the redirected form share a fragment, so wait for the new page.
         def loaded(response):
             return response.request.is_navigation_request() and response.status == 200
+
+        with page.expect_response(loaded):
+            page.get_by_role('button', name='换一批', exact=True).click()
+        page.wait_for_url('**/#random-recommendations')
+        assert random.get_attribute('aria-pressed') == 'true'
+        changed = cards.evaluate_all('nodes => nodes.map(node => node.dataset.documentId)')
+        assert set(changed) == set(daily_ids)
+        daily_ids = changed
 
         unsaved = cards.locator('form').filter(has=page.locator('button[aria-pressed="false"]')).first
         document_id = unsaved.locator('[name="document_id"]').input_value()
@@ -77,7 +86,7 @@ def test_recommendation_controls_and_refresh(site, width):
         page.wait_for_url('**/#search-recommendations')
         assert card.count() == 0 and cards.count() == 1
         assert page.locator('.app-section-count').text_content() == '5'
-        extra = [add_file(site, client, f'pool/book-{i}.txt')['id'] for i in range(7)]
+        extra = [add_file(site, client, f'pool/{i}/book-{i}.txt')['id'] for i in range(7)]
         site.store.add_recommendations(site.alice['id'], extra, 'sharedgalaxy')
         for count, item in enumerate(extra, 2):
             for _ in range(count):

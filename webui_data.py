@@ -212,7 +212,7 @@ class ApplicationData:
                 candidates.append(self.recommendation_card(document, item['source_query']))
         return candidates
 
-    def daily_recommendations(self, config, day, limit):
+    def daily_recommendations(self, config, day, limit, batch):
         # Seek randomly into the complete index, without generating excerpts or
         # using the user's search result/page limits or personal history.
         mime_types = sorted({FORMAT_MIME[fmt] for fmt in self.webui.READER_SUPPORTED_FORMATS if fmt in FORMAT_MIME})
@@ -224,7 +224,8 @@ class ApplicationData:
         # search options keep the daily draw independent of account preferences.
         daily_config = dict(config, stem=0, collapsedups=0)
         query, database, _ = self.webui.recoll_initsearch(query_spec, daily_config)
-        generator = random.Random(day + ':' + self.scope_version(config))
+        seed = day + ':' + self.scope_version(config)
+        generator = random.Random(seed if not batch else f'{seed}:{batch}')
         offsets = generator.sample(range(query.rowcount), min(query.rowcount, 48))
         items, seen = [], set()
         for offset in offsets:
@@ -472,7 +473,7 @@ class ApplicationData:
         document = self.document(document_id)
         if document['format'] not in self.webui.READER_SUPPORTED_FORMATS:
             raise NotFound('文档不可用')
-        self.store.record_reading_open(document['id'], data.get('read_id'))
+        self.store.record_reading_open(document['id'], data.get('read_id'), auth.current_user()['id'])
         return json_response({'ok': True})
 
     def save_progress(self, document_id):

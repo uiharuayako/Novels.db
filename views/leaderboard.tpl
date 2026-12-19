@@ -1,20 +1,20 @@
 %include('header', title=' / 排行榜')
 <main id="main-content" tabindex="-1" class="app-main leaderboard">
-  <header class="app-hero"><h1>排行榜</h1></header>
+  <header class="app-hero">
+    <h1>小说排行榜</h1>
+    <small>{{'统计加入在线书架的次数，本机下载不计入。' if metric == 'favorites' else '统计成功打开小说的次数。'}}</small>
+  </header>
   <div class="leaderboard-filters">
-    <nav aria-label="榜单类型">
-    %for label, url, selected in kinds:
+    %for group, options in [('榜单类型', metrics), ('统计时段', periods)]:
+    <nav aria-label="{{group}}">
+    %for label, url, selected in options:
       <a class="app-button {{'' if selected else 'app-button-secondary'}}" href="{{url}}" aria-current="{{'page' if selected else 'false'}}">{{label}}</a>
     %end
     </nav>
-    <nav aria-label="统计时段">
-    %for label, url, selected in periods:
-      <a class="app-button {{'' if selected else 'app-button-secondary'}}" href="{{url}}" aria-current="{{'page' if selected else 'false'}}">{{label}}</a>
     %end
-    </nav>
   </div>
   %if rows:
-  <ol class="leaderboard-list" aria-label="阅读次数排名">
+  <ol class="leaderboard-list" aria-label="{{'收藏次数排名' if metric == 'favorites' else '阅读次数排名'}}">
     %for row in rows:
     <li>
       <div class="leaderboard-row">
@@ -24,7 +24,7 @@
           <small>{{row['location']}}</small>
           %end
         </a>
-        <span class="leaderboard-count">{{row['reads']}} 次</span>
+        <span class="leaderboard-count">{{row['count']}} 次</span>
       </div>
     </li>
     %end

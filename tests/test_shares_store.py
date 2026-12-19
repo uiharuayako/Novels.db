@@ -7,7 +7,7 @@ import pytest
 from accounts import DAY, NotFound, Store, ValidationError
 
 
-PASSWORD = "share test password longer than fifteen"
+PASSWORD = "share test password longer than fifteen!"
 
 
 @pytest.fixture

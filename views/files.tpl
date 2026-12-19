@@ -7,7 +7,7 @@
   <nav class="files-breadcrumbs" aria-label="文件夹路径"></nav>
   <section class="files-panel" aria-labelledby="files-heading">
     <div class="files-toolbar">
-      <h2 id="files-heading">文库根目录</h2>
+      <h2 id="files-heading" tabindex="-1">文库根目录</h2>
       <div class="files-actions">
         <a class="app-button app-button-secondary" data-files-parent hidden>返回上级</a>
         <button class="app-button app-button-secondary" type="button" data-files-refresh>重新加载目录</button>
@@ -24,5 +24,5 @@
     <noscript><p>请启用 JavaScript 以按需加载文件列表。</p></noscript>
   </section>
 </main>
-<script defer src="{{app_url('/static/files.js')}}?v=4"></script>
+<script defer src="{{app_url('/static/files.js')}}?v=7"></script>
 %include('footer')

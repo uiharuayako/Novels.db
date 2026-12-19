@@ -137,6 +137,24 @@ def test_daily_draw_is_stable_independent_of_search_and_creates_no_reading(site)
                                       (user['id'],)).fetchone()[0] == 0
 
 
+def test_random_batches_follow_each_accounts_daily_clicks(site):
+    alice, bob = client_for(site), client_for(site, 'bob')
+    initial = alice.get('/api/today').json
+    assert initial['random_batch'] == 0
+    batches = []
+    for number in (1, 2):
+        data = post_json(alice, '/api/today/random', {}).json
+        assert data['random_batch'] == number
+        batches.append(card_ids(alice.get('/'), 'random'))
+    assert bob.get('/api/today').json['random_batch'] == 0
+    for expected in batches:
+        page = post_form(bob, '/recommendations/random').follow()
+        assert card_ids(page, 'random') == expected
+    tomorrow = '2099-01-01'
+    assert site.store.random_batch(site.alice['id'], tomorrow) == 0
+    assert site.store.random_batch(site.alice['id'], tomorrow, True) == 1
+
+
 def test_home_leaves_reading_progress_and_resume_in_history(site):
     client = client_for(site, prefix='/library')
     book = book_for(client)
@@ -170,7 +188,7 @@ def test_today_merges_sources_without_leaking_personal_data(site):
     assert len(cards) == len(set(card_ids(home, 'random'))) == 5
     assert card_ids(home, 'search') == card_ids(home, 'leaderboard') == [book_id]
     assert home.html.select_one('[data-random][data-search][data-leaderboard]')['data-document-id'] == book_id
-    assert home.html.select_one('a[href^="/library/leaderboard?"]')['href'] == '/library/leaderboard?kind=files&period=week'
+    assert home.html.select_one('a[href^="/library/leaderboard?"]')['href'] == '/library/leaderboard?period=week'
     response = alice.get('/api/today')
     assert 'no-store' in response.headers['Cache-Control']
     assert [item['document_id'] for item in response.json['items']] == [card['data-document-id'] for card in cards]

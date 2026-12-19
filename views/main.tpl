@@ -4,7 +4,10 @@
 %books = today['items']
 <main id="main-content" class="app-main app-home" tabindex="-1">
   <header class="app-home-heading">
-    <h1>今天读点什么？</h1>
+    <div>
+      <h1>今天读点什么？</h1>
+      <small title="东八区每天凌晨 4 点换日">今日已有 {{today['reader_count']}} 人阅读</small>
+    </div>
     <a class="app-text-link" href="{{app_url('/bookshelf')}}">
       {{!nav_icons['shelf']}}我的书架
     </a>
@@ -31,6 +34,10 @@
         </button>
         %end
       </div>
+      <form method="post" action="{{app_url('/recommendations/random')}}" class="app-random-refresh" hidden>
+        <input type="hidden" name="csrf" value="{{account_csrf()}}">
+        <button type="submit" class="app-text-link app-recommendation-refresh">换一批</button>
+      </form>
       %if recommendation_refresh:
       <form method="get" action="{{home}}#daily-recommendations" class="app-recommendation-refresh-form">
         <button type="submit" name="refresh" value="{{recommendation_refresh}}" class="app-text-link app-recommendation-refresh" title="从 {{today['search_count']}} 本候选中重新抽取">

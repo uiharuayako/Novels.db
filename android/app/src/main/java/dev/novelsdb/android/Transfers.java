@@ -35,6 +35,7 @@ final class Transfers {
     }
     record Choice(String label, Source source) {}
     record ShelfFolder(List<Choice> files, boolean truncated) {}
+    record SiblingPage(List<Source> items, String before, String after) {}
 
     // Only these exception messages are safe to show. Network errors can contain signed URLs.
     static final class Problem extends IOException {
@@ -105,12 +106,18 @@ final class Transfers {
         return new ShelfFolder(files, data.optBoolean("truncated"));
     }
 
-    List<Source> siblings(Library.Book book) throws IOException, JSONException {
+    SiblingPage siblings(Library.Book book, String before, String after) throws IOException, JSONException {
+        String page = before != null ? "&before_id=" + before : after != null ? "&after_id=" + after : "";
+        return readSiblings(book, "siblings", page);
+    }
+
+    private SiblingPage readSiblings(Library.Book book, String scope, String page) throws IOException, JSONException {
         String document = book.origin.document();
         if (!Catalog.isDocument(document) || !instance.libraryKey().equals(book.origin.instance())) {
             throw new Problem("无法在此实例定位当前书目。");
         }
-        JSONObject data = readJson(instance.base.resolve("api/reader/folder?resume=0&document_id=" + document));
+        JSONObject data = readJson(instance.base.resolve("api/reader/folder?resume=0&document_id=" + document
+            + "&scope=" + scope + page));
         JSONArray items = data.getJSONArray("items");
         Source current = null;
         List<Source> siblings = new ArrayList<>();
@@ -120,18 +127,25 @@ final class Transfers {
             if (document.equals(source.origin().document())) current = source;
             siblings.add(source);
         }
-        if (current == null) throw new Problem("无法在实例目录中定位当前书目。");
-        Library.Folder folder = current.folder();
-        library.rememberFolder(book, folder);
+        if (page.isEmpty() && current == null) throw new Problem("无法在实例目录中定位当前书目。");
+        if (current != null) library.rememberFolder(book, current.folder());
+        Library.Folder folder = current != null ? current.folder() : library.get(book.id).folder;
         if (data.optBoolean("truncated")) throw new Problem("实例目录清单不完整。");
-        siblings.removeIf(source -> !folder.equals(source.folder()));
-        siblings.sort(Comparator.comparing(Source::name, Library.filenameOrder())
-            .thenComparing(source -> source.origin().document()));
-        return siblings;
+        siblings.removeIf(source -> !source.folder().equals(folder));
+        if (siblings.isEmpty()) throw new Problem("目录已变化，请重新打开书目。");
+        if (!scope.equals(data.optString("scope"))) {
+            // Older servers ignore scope and return a recursive, unpaged list.
+            siblings.sort(Comparator.comparing(Source::name, Library.filenameOrder())
+                .thenComparing(source -> source.origin().document()));
+            return new SiblingPage(siblings, null, null);
+        }
+        return new SiblingPage(siblings,
+            data.optBoolean("hasPrevious") ? siblings.get(0).origin().document() : null,
+            data.optBoolean("hasNext") ? siblings.get(siblings.size() - 1).origin().document() : null);
     }
 
     Source following(Library.Book book) throws IOException, JSONException {
-        List<Source> siblings = siblings(book);
+        List<Source> siblings = readSiblings(book, "next", "").items();
         for (int i = 0; i + 1 < siblings.size(); i++) {
             if (book.origin.equals(siblings.get(i).origin())) return siblings.get(i + 1);
         }

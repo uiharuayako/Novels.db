@@ -389,7 +389,7 @@ def indexed_documents(options):
                                    options['confdir'])
                     extractor_db = recoll.connect(confdir)
                 source = extractor_db.doc()
-                source.setbinurl(url)
+                source.setbinurl(bytearray(url))
                 source.mtype = fields.get(b'mtype', b'').decode('utf-8', 'backslashreplace')
                 source.ipath = fields.get(b'ipath', b'').decode('utf-8', 'backslashreplace')
                 source.origcharset = fields.get(b'origcharset', b'').decode('utf-8', 'backslashreplace')

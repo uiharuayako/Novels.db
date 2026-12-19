@@ -445,7 +445,7 @@ def install(app, store, callbacks=None):
                 bottle.response.status = 429
                 return register_page('注册尝试过于频繁，请稍后重试。', target, username)
             messages = {'RegistrationError': (400, '激活码无效或名额已用完，请联系管理员获取有效激活码。'),
-                        'ValidationError': (400, '用户名需为 3–32 位英文字母、数字或 . _ -，密码需为 10–128 个字符。'),
+                        'ValidationError': (400, '用户名需为 3–32 位英文字母、数字或 . _ -，密码需为 8–128 个字符，且至少包含字母、数字、符号中的两类。'),
                         'ConflictError': (409, '用户名已被使用，请换一个用户名。')}
             if name not in messages:
                 raise

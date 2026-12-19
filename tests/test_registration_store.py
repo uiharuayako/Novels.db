@@ -14,7 +14,7 @@ from accounts import (AuthenticationError, ConflictError, RegistrationClosed,
                       RegistrationError, RegistrationThrottled, SetupRequired,
                       Store, ValidationError)
 
-PASSWORD = "registration test password longer than fifteen"
+PASSWORD = "registration test password longer than fifteen!"
 CODE = "fixture activation code"
 
 

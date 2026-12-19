@@ -98,6 +98,7 @@
       grid.replaceChildren(...visible);
       empty.hidden = visible.length > 0;
       empty.textContent = empty.hidden ? '' : messages[source];
+      document.querySelector('.app-random-refresh').hidden = source !== 'random';
       if (refresh) {
         refresh.hidden = source !== 'all' && source !== 'search';
         refresh.action = home + fragment;

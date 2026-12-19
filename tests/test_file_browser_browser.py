@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import threading
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from wsgiref.simple_server import make_server, WSGIRequestHandler
 
@@ -127,6 +128,7 @@ def test_file_navigation_special_names_and_reader_round_trip(site, browse_folder
     page.locator('.files-list').get_by_role('link', name=browse_folder.name, exact=True).click()
     page.locator('.files-list').get_by_role('link', name=child.name, exact=True).click()
     playwright_api.expect(page.locator('#files-heading')).to_have_text(child.name)
+    assert page.evaluate('window.scrollY') == 0
     assert page.locator('.files-name *').count() == 0
     assert page.get_by_text('暂不支持在线阅读', exact=True).is_visible()
     page.locator('.files-list').get_by_role('link', name='empty', exact=True).click()
@@ -215,30 +217,43 @@ def test_reader_scrolls_both_ways_with_a_bounded_sidebar(site, browse_folder, br
 def test_mobile_folder_continues_into_next_page_and_downloads_only_current_book(
         site, browse_folder, browser, live_origin, monkeypatch):
     monkeypatch.setattr(site.module, 'READER_DIRECTORY_PAGE_SIZE', 2)
-    for i in range(3):
+    for i in (1, 2, 10):
         (browse_folder / f'卷{i}.txt').write_text(f'本卷正文 {i}')
     client = client_for(site, prefix=PREFIX)
-    opened = client.get('/files/open', {'path': str(browse_folder / '卷0.txt')}, status=303)
+    opened = client.get('/files/open', {'path': str(browse_folder / '卷1.txt')}, status=303)
     book_id = parse_qs(urlsplit(opened.location).query)['document_id'][0]
     origin = live_origin + PREFIX
     page = browser.new_page(viewport={'width': 320, 'height': 840}, is_mobile=True, has_touch=True)
     page.context.add_cookies([dict(name=c.name, value=c.value, url=origin + '/') for c in client.cookiejar])
     page.goto(origin + '/reader?' + urlencode(dict(mode='folder', document_id=book_id)))
     content = page.frame_locator('#page-area iframe').locator('body')
-    playwright_api.expect(content).to_contain_text('本卷正文 0')
-    page.locator('#reader-progress-next-book').click()
     playwright_api.expect(content).to_contain_text('本卷正文 1')
+    page.locator('#reader-progress-next-book').click()
+    playwright_api.expect(content).to_contain_text('本卷正文 2')
     with page.expect_request('**/api/reader/folder?*after_id=*'):
         page.locator('#reader-book-end-next').click()
-    playwright_api.expect(content).to_contain_text('本卷正文 2')
+    playwright_api.expect(content).to_contain_text('本卷正文 10')
     playwright_api.expect(page.locator('#reader-progress-next-book')).to_be_disabled()
     playwright_api.expect(page.locator('#reader-book-end')).to_contain_text('已到书单末尾')
     with page.expect_download() as saved:
         page.get_by_role('link', name='下载原文件').click()
-    assert saved.value.suggested_filename == '卷2.txt'
-    assert saved.value.path().read_bytes() == (browse_folder / '卷2.txt').read_bytes()
+    assert saved.value.suggested_filename == '卷10.txt'
+    assert saved.value.path().read_bytes() == (browse_folder / '卷10.txt').read_bytes()
     page.locator('#reader-progress-prev-book').click()
-    playwright_api.expect(content).to_contain_text('本卷正文 1')
+    playwright_api.expect(content).to_contain_text('本卷正文 2')
+
+    # The Android bridge must keep the live link for the current volume.
+    assert page.locator('#reader-meta .reader-document-info').count() == 0
+    controls = Path(__file__).resolve().parents[1] / 'android/app/src/main/assets/reader-controls.js'
+    page.evaluate(controls.read_text(encoding='utf-8'))
+    downloads = page.locator('#reader-toolbar a[download], #reader-toolbar a[href="novels-reader://download"]')
+    assert downloads.count() == 1
+    assert downloads.get_attribute('download') == '卷2.txt'
+    back = page.locator('.reader-toolbar-left a')
+    assert back.get_attribute('href') == PREFIX + '/'
+    page.evaluate('window.novelsAndroid.useNativeBack()')
+    assert back.get_attribute('href') == 'novels-reader://back'
+    assert back.get_attribute('aria-label') == '返回上一页'
 
 
 def test_mixed_byte_names_show_unavailable_without_blocking_reader(site, mixed_byte_names, browser, live_origin):
@@ -267,6 +282,17 @@ def test_mixed_byte_names_show_unavailable_without_blocking_reader(site, mixed_b
     assert not errors, errors
 
 
+def test_unavailable_folder_has_a_working_way_back_to_roots(site, browse_folder, browser):
+    page = browser.new_page(viewport={'width': 320, 'height': 740})
+    route_site(page, client_for(site, prefix=PREFIX))
+    origin = 'http://recoll.test' + PREFIX
+    page.goto(origin + '/files?' + urlencode({'path': str(browse_folder / 'missing')}))
+    playwright_api.expect(page.locator('#files-heading')).to_have_text('无法打开目录')
+    page.get_by_role('link', name='文库根目录').click()
+    playwright_api.expect(page.locator('#files-heading')).to_have_text('文库根目录')
+    playwright_api.expect(page.locator('.files-list')).to_contain_text(site.books.name)
+
+
 def test_five_pages_remain_bounded_and_failure_can_reload(site, browse_folder, browser):
     for number in range(600):
         (browse_folder / f'book-{number:04d}.txt').touch()
@@ -283,6 +309,8 @@ def test_five_pages_remain_bounded_and_failure_can_reload(site, browse_folder, b
         page.get_by_role('button', name='下一页', exact=True).click()
         playwright_api.expect(page.locator('[data-files-count]')).to_have_text(f'第 {number} 批 · 本页 100 项')
         assert len(requests) == number and page.locator('.files-row').count() == 100
+        playwright_api.expect(page.locator('.files-row').first).to_be_in_viewport()
+        playwright_api.expect(page.locator('#files-heading')).to_be_focused()
         batch = set(page.locator('.files-name').all_text_contents())
         assert not names.intersection(batch)
         names.update(batch)

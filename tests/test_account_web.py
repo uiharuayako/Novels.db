@@ -11,8 +11,8 @@ import account_web
 from accounts import Store
 
 
-PASSWORD = 'account test password long enough'
-NEW_PASSWORD = 'replacement password long enough'
+PASSWORD = 'account test password long enough!'
+NEW_PASSWORD = 'replacement password long enough!'
 
 
 @pytest.fixture

@@ -47,10 +47,10 @@ def save_registration(client, *, enabled=True, activation_required=True, code=''
 def test_registration_creates_active_member_and_requires_explicit_login(registration):
     client = make_app(registration)
     form = registration_form(client)
-    password = 'fixture123'
+    password = 'fixture1'
     assert set(form.fields) >= {'csrf', 'next', 'username', 'password', 'activation_code'}
     assert 'email' not in form.fields and 'password_confirm' not in form.fields
-    assert form['password'].attrs['minlength'] == '10'
+    assert form['password'].attrs['minlength'] == '8'
     form['username'], form['password'], form['activation_code'] = 'New-Reader', password, ACTIVATION_CODE
     response = form.submit(status=302)
     parsed = urlsplit(response.location)
@@ -85,12 +85,12 @@ def test_closed_registration_hides_link_and_rejects_direct_requests(store, users
 
 
 @pytest.mark.parametrize('username,password', [
-    ('bad name', PASSWORD), ('ab', PASSWORD), ('valid-reader', 'too short'),
-    ('valid-reader', 'x' * 129),
+    ('bad name', PASSWORD), ('ab', PASSWORD), ('valid-reader', 'abc1234'),
+    ('valid-reader', 'x' * 128 + '1'),
 ])
 def test_registration_enforces_username_and_password_rules(registration, username, password):
     response = register(make_app(registration), username=username, password=password, status=400)
-    assert '密码需为 10–128 个字符。' in response.text
+    assert '密码需为 8–128 个字符，且至少包含字母、数字、符号中的两类。' in response.text
     assert password not in response.text
     assert ACTIVATION_CODE not in response.text
     assert len(registration.list_users()) == 2

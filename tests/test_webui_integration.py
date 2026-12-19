@@ -29,7 +29,7 @@ from accounts import Store
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-PASSWORD = 'integration account password long enough'
+PASSWORD = 'integration account password long enough!'
 
 
 @pytest.fixture(scope='module')
@@ -268,7 +268,9 @@ def test_admin_incremental_index_refresh_updates_moved_paths(tmp_path, monkeypat
         if scoped and not clean_missing:
             expected.append((former / 'other.txt').as_uri())
         assert sorted(indexed_paths('formerpathsample')) == sorted(expected)
-        assert len(admin.get('/api/search', {'query': 'movetokensample'}).json['items']) == 1
+        items = admin.get('/api/search', {'query': 'movetokensample'}).json['items']
+        assert len(items) == 1
+        assert items[0]['folder_path'] == 'books/Small/organized'
 
 
 def test_native_search_auth_paging_and_stable_document_identity(site):
@@ -293,7 +295,8 @@ def test_native_search_auth_paging_and_stable_document_identity(site):
     assert len(history_rows(site)) == 1
 
     searched = client.get('/api/search', {'query': 'alphatoken'}).json['items'][0]
-    assert set(searched) == {'title', 'format', 'snippet', 'document_id', 'folder', 'author', 'modified'}
+    assert set(searched) == {'title', 'format', 'snippet', 'document_id', 'folder', 'folder_path', 'author', 'modified'}
+    assert searched['folder_path'] == 'books'
     assert searched['folder'] == 'books' and searched['modified'] == time.strftime(
         '%Y-%m-%d', time.localtime((site.books / 'alpha.txt').stat().st_mtime))
     assert searched['format'] == 'txt' and 'alphatoken' in searched['snippet']
@@ -395,6 +398,23 @@ def test_native_search_has_expandable_plain_text_preview(continuity_site):
     continuity_site.store.save_settings(continuity_site.alice['id'], preferences={'context': 25, 'maxchars': 300})
     shorter = client.get('/api/search', {'query': '晴空'}).json['items'][0]['snippet']
     assert '晴空' in shorter and len(shorter) < len(chinese)
+
+
+def test_search_folder_opens_file_browser_and_preserves_custom_mounts(site):
+    client = client_for(site, prefix='/library')
+    result = client.get('/results', {'query': 'alphatoken'}).html.select_one('.search-result')
+    link = result.select_one('a.app-folder-name')
+    assert link.get_text() == site.books.name
+    target = urlsplit(link['href'])
+    assert target.path == '/library/files'
+    folder = parse_qs(target.query)['path'][0]
+    assert folder == str(site.books)
+    assert client.get('/api/files', {'path': folder}).json['path'] == folder
+    assert not result.select('.search-result-url')
+    post_form(client, '/set', {f'mount_{site.books}': 'https://files.example.org/archive'})
+    mapped = client.get('/results', {'query': 'alphatoken'}).html.select_one('.search-result')
+    assert mapped.select_one('.search-result-url a')['href'] == 'https://files.example.org/archive'
+    assert mapped.select_one('a.app-folder-name')['href'] == link['href']
 
 
 def test_search_event_completes_once_and_reads_never_add_events(site):
@@ -743,7 +763,8 @@ def test_legacy_word_results_preview_embeds_document_images(tmp_path, monkeypatc
         preview_url = result.html.select_one('.search-result .app-result-primary')['href']
         preview = client.get(preview_url)
         assert preview.html.select_one('img')['src'].startswith('data:image/')
-        assert preview.html.select_one('.search-result-highlight').get_text() == 'wordpreviewtoken'
+        # LibreOffice can put a line break before the highlighted word in its HTML.
+        assert preview.html.select_one('.search-result-highlight').get_text(strip=True) == 'wordpreviewtoken'
         assert "script-src 'none'" in preview.headers['Content-Security-Policy']
 
 
@@ -1225,12 +1246,11 @@ def test_web_txt_directory_resolves_legacy_search_links(site, locator):
     if locator == 'rcludi':
         from recoll import recoll
         db = recoll.connect(confdir=str(site.config))
-        if not hasattr(db, 'getDoc'):
-            pytest.skip('This Recoll version does not support rcludi lookup')
         query = db.query()
         query.execute('betatoken')
         params['rcludi'] = query.fetchone().rcludi
         params.pop('resnum')
+        client.get('/api/reader/book', dict(params, rcludi='missing-udi', resnum=0), status=404)
     _, data = web_reader_data(client, client.get('/reader', params))
     directory = data['directory']
     assert directory['items'][directory['currentIndex']]['documentId'] == expected
@@ -1258,6 +1278,9 @@ def test_web_txt_directory_for_file_topdirs_stays_inside_scope(site, second_root
         assert client.get(listed['url']).body == neighbor.read_bytes()
         assert listed['documentId'] == book_for(client, 'betatoken')['documentId']
     client.get('/api/files', {'path': str(site.books)}, status=403)
+    result = client.get('/results', {'query': 'alphatoken'}).html.select_one('.search-result')
+    assert result.select_one('.app-folder-name').get_text() == site.books.name
+    assert not result.select('a.app-folder-name, .search-result-url a')
     client.get('/shares/new', {'document_id': selected['documentId'], 'mode': 'folder'}, status=404)
 
 
@@ -1276,6 +1299,17 @@ def test_reader_hit_terms_roundtrip_unicode_and_do_not_pollute_return_query(site
     config = json.loads(script.split('=', 1)[1].strip().rstrip(';'))
     assert config['initialSearch'] == {'query': '银河', 'terms': ['银河', '宇宙'], 'pageNumber': 12}
     assert config['resultsQueryString'] == ''
+
+
+@pytest.mark.parametrize('prefix', ['', '/library'])
+def test_reader_direct_link_returns_to_home_instead_of_empty_search(site, prefix):
+    client = client_for(site, prefix=prefix)
+    document = book_for(client)['documentId']
+    for params in ({}, {'query': '', 'sort': 'filename'}, {'return_to': 'https://example.org/'}):
+        reader = client.get('/reader', dict(params, document_id=document))
+        back = reader.html.select_one('.reader-toolbar a[aria-label="返回每日推荐"]')
+        assert back['href'] == prefix + '/'
+    client.get('/')
 
 
 @pytest.mark.parametrize('prefix', ['', '/library'])
@@ -1357,7 +1391,7 @@ def test_utf8_settings_and_account_display_names_are_preserved(site):
     assert form['timefmt'].value == '日期 %Y-%m-%d'
     assert form['mount_' + str(site.books)].value == 'https://files.example.com/文档'
     post_form(client, '/admin/users', {'username': 'reader-cn', 'display_name': '中文读者',
-                                             'password': '中文密码足够长足够长用于集成验证', 'role': 'member'}, status=302)
+                                             'password': '中文密码足够长足够长用于集成验证！', 'role': 'member'}, status=302)
     created = next(user for user in site.store.list_users() if user['username'] == 'reader-cn')
     assert created['display_name'] == '中文读者'
 

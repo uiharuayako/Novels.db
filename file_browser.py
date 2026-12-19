@@ -2,6 +2,7 @@
 from collections import OrderedDict
 import os
 from os import scandir
+import re
 import secrets
 import threading
 import time
@@ -14,7 +15,10 @@ def reader_paths(root, *, recursive, anchor=None, reverse=False, allowed_files=N
     use a cursor as a filesystem path. Explicit file roots cannot list siblings.
     """
     def key(name):
-        return name.lower(), name
+        # Use the same numeric order for traversal and the page boundary.
+        parts = re.split(r'(\d+)', name.lower())
+        parts[1::2] = map(int, parts[1::2])
+        return parts, name
 
     def walk(directory, boundary):
         if allowed_files is not None:
