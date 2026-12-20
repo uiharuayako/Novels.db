@@ -6,6 +6,9 @@ import os
 import random
 import re
 import sqlite3
+from bisect import bisect_right
+from contextlib import ExitStack
+from itertools import accumulate
 from types import SimpleNamespace
 from urllib.parse import urlencode, quote, urlsplit
 
@@ -212,10 +215,36 @@ class ApplicationData:
                 candidates.append(self.recommendation_card(document, item['source_query']))
         return candidates
 
-    def daily_recommendations(self, config, day, limit, batch):
-        # Seek randomly into the complete index, without generating excerpts or
-        # using the user's search result/page limits or personal history.
-        mime_types = sorted({FORMAT_MIME[fmt] for fmt in self.webui.READER_SUPPORTED_FORMATS if fmt in FORMAT_MIME})
+    def _random_docs(self, config, generator, mime_types):
+        import xapian
+
+        paths = [os.fsdecode(self.webui.get_dbdir(config['confdir'])), *config['extradbs']]
+        with ExitStack() as stack:
+            indexes = []
+            for path in paths:
+                index = xapian.Database(path)
+                stack.callback(index.close)
+                indexes.append(index)
+            db = self.webui.recoll.connect(config['confdir'], extra_dbs=config['extradbs'])
+            stack.callback(db.close)
+            # Sample one combined range. Xapian IDs start at 1 and can have gaps.
+            ends = list(accumulate(index.get_lastdocid() for index in indexes))
+            for offset in generator.sample(range(ends[-1]), min(ends[-1], 48)):
+                number = bisect_right(ends, offset)
+                docid = offset + 1 - (ends[number - 1] if number else 0)
+                try:
+                    terms = indexes[number].termlist(docid)
+                    term = terms.skip_to(b'Q')
+                except xapian.DocNotFoundError:
+                    continue
+                # Recoll stores the raw UDI as a Q-prefixed term.
+                if term and term.term.startswith(b'Q'):
+                    doc = db.getDoc(term.term[1:], number)
+                    if doc and doc.mtype in mime_types:
+                        yield doc
+
+    def _filtered_random_docs(self, config, generator, mime_types):
+        # An administrator's query fragment must be evaluated by Recoll.
         query_spec = {
             'query': '(' + ' OR '.join('mime:"%s"' % mime for mime in mime_types) + ')',
             'dir': '<all>', 'before': '', 'after': '', 'sort': 'relevancyrating', 'ascending': 0,
@@ -224,16 +253,32 @@ class ApplicationData:
         # search options keep the daily draw independent of account preferences.
         daily_config = dict(config, stem=0, collapsedups=0)
         query, database, _ = self.webui.recoll_initsearch(query_spec, daily_config)
-        seed = day + ':' + self.scope_version(config)
-        generator = random.Random(seed if not batch else f'{seed}:{batch}')
         offsets = generator.sample(range(query.rowcount), min(query.rowcount, 48))
-        items, seen = [], set()
         for offset in offsets:
             if type(query.next) == int:
                 query.next = offset
             else:
                 query.scroll(offset, mode='absolute')
-            doc = query.fetchone()
+            yield query.fetchone()
+
+    def daily_recommendations(self, config, day, limit, batch):
+        import xapian
+
+        seed = day + ':' + self.scope_version(config)
+        generator = random.Random(seed if not batch else f'{seed}:{batch}')
+        mime_types = sorted({FORMAT_MIME[fmt] for fmt in self.webui.READER_SUPPORTED_FORMATS if fmt in FORMAT_MIME})
+        # The reader MIME allowlist already excludes directories.
+        fragment = (config.get('queryfrag') or '').strip()
+        requires_query = fragment not in ('', '-mime:inode/directory') or not hasattr(self.webui.recoll.Db, 'getDoc')
+        draw = self._filtered_random_docs if requires_query else self._random_docs
+        try:
+            return self._daily_cards(draw(config, generator, mime_types), config, limit)
+        except xapian.DatabaseError as exc:
+            raise bottle.HTTPError(503, str(exc)) from exc
+
+    def _daily_cards(self, docs, config, limit):
+        items, seen = [], set()
+        for doc in docs:
             if doc is None or getattr(doc, 'ipath', ''):
                 continue
             try:
