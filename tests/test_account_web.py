@@ -458,7 +458,7 @@ def test_import_callback_receives_only_authenticated_csrf_protected_request(stor
     assert received == [(users[1]['id'], body)]
 
 
-@pytest.mark.parametrize('bind', [False, True])
+@pytest.mark.parametrize('bind', [False, True, 'community'])
 def test_discord_admission(store, users, monkeypatch, bind):
     import time
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -472,6 +472,9 @@ def test_discord_admission(store, users, monkeypatch, bind):
                             GUILD_ID='2', VERIFY_CHANNEL_ID='3', READER_ROLE_ID='4',
                             REDIRECT_URI='https://example.org/auth/discord/callback').items():
         monkeypatch.setenv('DISCORD_' + name, value)
+    if bind == 'community':
+        for setting, value in [('CHAT_CHANNEL_ID','10'),('NOTICE_MESSAGE_ID','11'),('AGREED_ROLE_ID','12')]:
+            monkeypatch.setenv('DISCORD_' + setting, value)
     member = dict(user={'id': '5', 'username': 'member'}, roles=['4'], joined_at='first')
 
     def api(self, path, method='GET', data=None, auth=None, timeout=8):
@@ -480,16 +483,25 @@ def test_discord_admission(store, users, monkeypatch, bind):
         if path == '/users/@me':
             assert auth == 'Bearer access'
             return member['user']
-        if path == '/guilds/2/members/5/roles/4':
+        if path in ('/guilds/2/members/5/roles/4', '/guilds/2/members/5/roles/12'):
             assert method == 'PUT' and auth == 'Bot token'
-            member['roles'].append('4')
+            member['roles'].append(path.split('/')[-1])
             return
-        assert path == '/guilds/2/members/5'
+        assert path in ('/guilds/2/members/5', '/guilds/2/members/6')
         return member
 
     monkeypatch.setattr(Discord, 'api', api)
+    invite = 'https://discord.gg/example' if bind else ''
+    monkeypatch.setenv('DISCORD_INVITE_URL', invite)
     client = make_app(store)
-    assert '使用 Discord 登录' in client.get('/login').text
+    page = client.get('/login')
+    button = page.html.select_one('a.discord-login')
+    assert '使用 Discord 登录' in button.text
+    assert 'discord.com/channels/' not in page.text
+    if invite:
+        assert button.find_next_sibling('a')['href'] == invite
+    else:
+        assert '加入 Discord' not in page.text
 
     def authorize(status=302, binding=False):
         start = (client.post('/account/discord/bind', {'csrf': csrf(client)})
@@ -498,7 +510,10 @@ def test_discord_admission(store, users, monkeypatch, bind):
         return client.get('/auth/discord/callback', {'state': state, 'code': 'abc'}, status=status)
 
     client.get('/auth/discord/callback?state=bad&code=abc', status=400)
-    authorize(403)
+    denied = authorize(403)
+    assert '加入 Discord' in denied.text and '开通文库权限' in denied.text
+    if invite:
+        assert invite in denied.text
     client.post_json('/discord/interactions', {'type': 1}, status=401)
 
     def event(payload):
@@ -514,6 +529,62 @@ def test_discord_admission(store, users, monkeypatch, bind):
     event(dict(click, channel_id='9'))
     authorize(403)
     member['roles'].clear()
+    if bind == 'community':
+        def command(name, action, channel='10'):
+            return event(dict(click, type=2, channel_id=channel, id=str(action), data=dict(name=name)))['data']
+
+        assert '置顶' in command('register', 7)['content']
+        assert '置顶' in event(click)['data']['content']
+        notice = dict(click, data=dict(custom_id='novels_rules'), message=dict(id='11', pinned=True))
+        rules = event(notice)['data']
+        assert rules['flags'] == 64
+        assert '置顶' in command('register', 8)['content']
+        event(dict(click, id='9', data=dict(custom_id=rules['components'][0]['components'][0]['custom_id'])))
+        assert member['roles'] == ['12']
+        assert '仅限' in command('register', 10, '3')['content']
+        authorize(403)
+        assert '已激活' in command('register', 11)['content']
+        authorize()
+        home = client.get('/api/account').json['user']['id']
+        original = client
+
+        def connect(action, username, wrong=False):
+            nonlocal client
+            response = command('bind', action)
+            assert response['flags'] == 64
+            target = response['components'][0]['components'][0]['url'].split('example.org')[1]
+            client = make_app(store)
+            page = client.get(target).follow()
+            form = page.forms[0]
+            form['username'],form['password'] = username,PASSWORD
+            confirm = form.submit().follow()
+            assert '确认绑定' in confirm.text
+            start = next(f for f in confirm.forms.values() if f.action.endswith('/discord/bind')).submit()
+            state = parse_qs(urlsplit(start.location).query)['state'][0]
+            if wrong:
+                member['user']['id'] = '6'
+            client.get('/auth/discord/callback', {'state':state,'code':'abc'},status=403 if wrong else 302)
+            member['user']['id'] = '5'
+            if not wrong:
+                assert '已失效' in client.get(target).text
+
+        connect(12, 'member', True)
+        assert store.discord_link(home)
+        connect(13, 'member')
+        original.get('/api/account',status=401)
+        assert store.discord_link(users[1]['id'])
+        client = make_app(store)
+        authorize()
+        previous = client
+        connect(14, 'admin')
+        previous.get('/api/account',status=401)
+        assert not store.discord_link(users[1]['id'])
+        client.post('/account/discord/unlink', {'csrf':csrf(client)})
+        assert store.discord_link(home)
+        member['roles'].remove('12')
+        client = make_app(store)
+        authorize(403)
+        return
     assert event(click)['data']['flags'] == 64
     if bind:
         login(client)

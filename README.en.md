@@ -19,7 +19,7 @@ Read in your browser or download books in the Android app to read offline.
 
 Novels.db builds on [recoll-webui](https://framagit.org/medoc92/recollwebui). You can reuse an existing [Recoll](https://www.recoll.org/) index or create and update one in the web admin interface.
 
-If your administrator enables [Discord sign-in](#discord-oauth2-and-bot-verification-optional), click the activation button in the designated channel before your first login. You can link an existing account without losing your reading progress.
+If your administrator enables [Discord sign-in](#discord-oauth2-and-bot-verification-optional), follow the activation instructions in the designated channel. You can link an existing account without losing your reading progress.
 
 ## Android app
 
@@ -222,11 +222,18 @@ DISCORD_GUILD_ID=
 DISCORD_VERIFY_CHANNEL_ID=
 DISCORD_READER_ROLE_ID=
 DISCORD_REDIRECT_URI=https://example.org/library/auth/discord/callback
+# Optional. Set your server invite URL to show a Join Discord link beside the login button. Leave blank to hide it.
 DISCORD_INVITE_URL=
 ```
 
 3. Run `docker compose up -d`. Set the Interactions Endpoint URL to `https://example.org/library/discord/interactions` using your public domain and prefix. The proxy must preserve the POST body and signature headers. Once Discord validates the endpoint, run `docker compose exec webui python discord_auth.py publish` once. Each run publishes a new message.
 4. Test denial before activation, successful login after activation and denial after role removal. Membership is checked at sign-in and every six hours on active sessions. Rejoining requires another click. For a lasting ban disable the account. Android users paste the five-minute single-use code from their browser back into the initiating app.
+
+### Community mode
+
+Pin the bot's activation message in the read-only notification channel. Keep its ID as `DISCORD_NOTICE_MESSAGE_ID` and the channel as `DISCORD_VERIFY_CHANNEL_ID`. Set `DISCORD_CHAT_CHANNEL_ID` to the chat channel and `DISCORD_AGREED_ROLE_ID` to a separate role below the bot. Deny View Channel for everyone in chat and feature discussions, then allow it for the agreement role and the bot. Recreate the service and rerun `python discord_auth.py publish` inside the container to update the pinned message and register guild commands.
+
+Members open the rules and accept them before entering chat. Use `/register` for a new account or `/bind` to link an existing account. The private link expires after ten minutes. Sign in with your library password and authorize the same Discord identity. Relinking revokes affected Discord sessions without merging records. Unlinking restores any original Discord-only account.
 
 ## Developer setup (native Python)
 

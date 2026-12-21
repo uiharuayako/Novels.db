@@ -12,9 +12,14 @@
     %if link:
     <p>已绑定 Discord 用户 {{link['discord_id']}}</p>
     %else:
-    <p>请先<a href="{{discord.channel_url}}">前往频道开通权限</a>，再绑定现有账号。</p>
+    <p>请先在 Discord 开通文库权限，再绑定现有账号。</p>
     %end
-    %if mobile and not link:
+    %if discord.chat:
+    <p>在 Discord 同意协议后，使用 /bind 绑定或换绑。</p>
+    %end
+    %if discord.chat and not link:
+    <p>请在文库网站登录，不要在 Discord 输入密码。</p>
+    %elif mobile and not link:
     <p>请在系统浏览器登录文库完成账号绑定。</p>
     %elif not link or link['local']:
     <form method="post" action="{{app_url('/account/discord/unlink' if link else '/account/discord/bind')}}">

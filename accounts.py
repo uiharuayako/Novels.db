@@ -42,6 +42,9 @@ class SetupRequired(RuntimeError):
     pass
 
 
+DISCORD_ACCESS_REQUIRED = "请加入 Discord 服务器，在指定频道开通文库权限后再登录。"
+
+
 class ValidationError(ValueError):
     pass
 
@@ -778,7 +781,46 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS discord_codes(
                 digest TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
                 expires REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS discord_consent(
+                discord_id TEXT PRIMARY KEY, guild TEXT NOT NULL, notice TEXT NOT NULL,
+                joined TEXT NOT NULL, accepted REAL NOT NULL, action INTEGER NOT NULL,
+                ticket TEXT UNIQUE, expires REAL, home TEXT REFERENCES users(id) ON DELETE SET NULL)""")
         self._discord_ready = True
+
+    def agree_discord(self, uid, guild, notice, joined, action):
+        with self._connection(write=True) as db:
+            db.execute("""INSERT INTO discord_consent(discord_id,guild,notice,joined,accepted,action)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(discord_id) DO UPDATE SET
+                guild=excluded.guild,notice=excluded.notice,joined=excluded.joined,
+                accepted=excluded.accepted,action=excluded.action,ticket=NULL
+                WHERE excluded.action>discord_consent.action""",
+                (uid, guild, notice, joined, time.time(), int(action)))
+
+    def discord_command(self, uid, guild, notice, joined, action, binding):
+        ticket = secrets.token_urlsafe(32) if binding else None
+        with self._connection(write=True) as db:
+            changed = db.execute("""UPDATE discord_consent SET action=?,ticket=?,expires=?
+                WHERE discord_id=? AND guild=? AND notice=? AND joined=? AND action<?""",
+                (int(action), hashlib.sha256(ticket.encode()).hexdigest() if ticket else None,
+                 time.time()+600, uid, guild, notice, joined, int(action)))
+            return (ticket or True) if changed.rowcount else None
+
+    @staticmethod
+    def _detach_discord(db, uid):
+        db.execute("UPDATE discord_consent SET ticket=NULL WHERE discord_id=?", (uid,))
+        db.execute("DELETE FROM sessions WHERE id IN (SELECT session_id FROM discord_sessions WHERE discord_id=?)", (uid,))
+        db.execute("""UPDATE discord_access SET local=0,
+            user_id=(SELECT home FROM discord_consent WHERE discord_id=?) WHERE discord_id=?""", (uid, uid))
+
+    def discord_binding(self, ticket, session_id):
+        with self._connection() as db:
+            if db.execute("SELECT 1 FROM discord_sessions WHERE session_id=?", (session_id,)).fetchone():
+                raise ValidationError("请退出 Discord 登录，用目标文库账号的用户名和密码登录后再绑定。")
+            row = db.execute("SELECT discord_id FROM discord_consent WHERE ticket=? AND expires>?",
+                             (hashlib.sha256(ticket.encode()).hexdigest(), time.time())).fetchone()
+            if not row:
+                raise ValidationError("链接已失效，请回到闲聊频道重新使用 /bind。")
+            return row[0]
 
     def verify_discord(self, uid, guild, channel, joined, interaction):
         with self._connection(write=True) as db:
@@ -795,17 +837,53 @@ class Store:
 
     def unlink_discord(self, user_id):
         with self._connection(write=True) as db:
-            db.execute("UPDATE discord_access SET user_id=NULL,local=0 WHERE user_id=? AND local=1", (user_id,))
-            db.execute("DELETE FROM sessions WHERE user_id=? AND id IN (SELECT session_id FROM discord_sessions)", (user_id,))
+            link = db.execute("SELECT discord_id FROM discord_access WHERE user_id=? AND local=1", (user_id,)).fetchone()
+            if link:
+                self._detach_discord(db, link[0])
 
-    def discord_login(self, uid, guild, channel, joined, name, address, device, bind=None, challenge=None):
+    def _bind_discord(self, db, uid, guild, channel, joined, bind, ticket, notice, session_id):
+        now = time.time()
+        consent = db.execute("""SELECT action FROM discord_consent WHERE discord_id=? AND guild=?
+            AND joined=? AND notice=? AND ticket=? AND expires>?""",
+            (uid, guild, joined, notice, hashlib.sha256(ticket.encode()).hexdigest(), now)).fetchone()
+        if not consent:
+            raise ValidationError("链接过期或 Discord 身份不符，请使用发起 /bind 的账号。")
+        if not db.execute("""SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id
+                WHERE s.id=? AND s.user_id=? AND s.revoked_at IS NULL AND s.auth_version=u.auth_version
+                AND s.absolute_expires_at>? AND s.idle_expires_at>? AND u.status='active'
+                AND u.password_hash!='!discord' AND NOT EXISTS
+                (SELECT 1 FROM discord_sessions WHERE session_id=s.id)""", (session_id,bind,now,now)).fetchone():
+            raise ValidationError("请先用文库账号密码登录。")
+        old = db.execute("SELECT * FROM discord_access WHERE discord_id=?", (uid,)).fetchone()
+        if old and old["user_id"]:
+            if not db.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (old["user_id"],)).fetchone():
+                raise ValidationError("账号已停用，请联系管理员。")
+            if not old["local"]:
+                db.execute("UPDATE discord_consent SET home=? WHERE discord_id=?", (old["user_id"],uid))
+        previous = db.execute("SELECT discord_id FROM discord_access WHERE user_id=?", (bind,)).fetchone()
+        if previous and previous[0] != uid:
+            self._detach_discord(db, previous[0])
+        self._detach_discord(db, uid)
+        db.execute("""INSERT INTO discord_access VALUES(?,?,?,?,?,?,?,1)
+            ON CONFLICT(discord_id) DO UPDATE SET user_id=excluded.user_id,local=1,
+            guild=excluded.guild,channel=excluded.channel,joined=excluded.joined,
+            verified=excluded.verified,interaction=excluded.interaction""",
+            (uid,guild,channel,joined,now,consent[0],bind))
+
+    def discord_login(self, uid, guild, channel, joined, name, address, device, bind=None, challenge=None,
+                      ticket=None, notice=None, session_id=None):
         self._ensure_login_history()
         now = time.time()
         with self._connection(write=True) as db:
+            if notice and bind:
+                return self._bind_discord(db, uid, guild, channel, joined, bind, ticket or '', notice, session_id)
+            if notice and not db.execute("""SELECT 1 FROM discord_consent WHERE discord_id=?
+                    AND guild=? AND notice=? AND joined=?""", (uid,guild,notice,joined)).fetchone():
+                raise ValidationError("请加入 Discord 服务器，阅读公告并同意协议后，在指定频道开通文库权限。")
             access = db.execute("""SELECT * FROM discord_access WHERE discord_id=? AND guild=?
                 AND channel=? AND joined=?""", (uid, guild, channel, joined)).fetchone()
             if not access:
-                raise ValidationError("请先在指定 Discord 频道点击开通按钮。")
+                raise ValidationError(DISCORD_ACCESS_REQUIRED)
             user_id = access["user_id"]
             if bind:
                 if user_id or db.execute("SELECT 1 FROM discord_access WHERE user_id=?", (bind,)).fetchone():

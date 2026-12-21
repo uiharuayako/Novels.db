@@ -19,7 +19,7 @@
 
 Novels.db 基于 [recoll-webui](https://framagit.org/medoc92/recollwebui) 开发。已经用 [Recoll](https://www.recoll.org/) 给小说建过索引的话，可以直接沿用。管理员也可以在网页上创建和更新索引。
 
-如果管理员启用了 [Discord 登录与机器人验证](#discord-oauth2-登录与机器人验证可选)，首次登录前需要在指定频道点一次开通按钮。已有账号可以绑定 Discord，原来的阅读进度会保留。
+如果管理员启用了 [Discord 登录与机器人验证](#discord-oauth2-登录与机器人验证可选)，请按频道公告完成激活。已有账号可以绑定 Discord，原来的阅读进度会保留。
 
 ## Android 客户端
 
@@ -226,6 +226,7 @@ DISCORD_GUILD_ID=
 DISCORD_VERIFY_CHANNEL_ID=
 DISCORD_READER_ROLE_ID=
 DISCORD_REDIRECT_URI=https://example.org/library/auth/discord/callback
+# 可选。填写本服务器的邀请链接后，登录按钮旁会显示「加入 Discord」。留空则隐藏。
 DISCORD_INVITE_URL=
 ```
 
@@ -234,6 +235,12 @@ DISCORD_INVITE_URL=
 6. Android 新版在系统浏览器授权后，将五分钟内有效的一次性登录码粘贴回原登录页。请勿转发登录码。
 
 每次 Discord 登录检查当前成员资格、加入时间、角色和频道交互记录。已登录会话每六小时在访问时复查。退出再加入需重新点击。成员可自行重新领取角色，持续封禁请在文库后台停用账号。关闭 Discord 开关会停止复查，已有会话仍可能有效，紧急撤权请先撤销会话或停用账号。
+
+### 社区模式
+
+将机器人发出的开通消息置顶在只读通知频道。保留通知频道的 `DISCORD_VERIFY_CHANNEL_ID`，将置顶消息 ID 填入 `DISCORD_NOTICE_MESSAGE_ID`。设置闲聊频道 `DISCORD_CHAT_CHANNEL_ID`，并在机器人下方创建独立的「已同意协议」身份组，设置 `DISCORD_AGREED_ROLE_ID`。闲聊和功能讨论频道禁止 @everyone 查看，单独允许机器人和已同意协议的成员查看。重建服务后，在容器内重新运行 `python discord_auth.py publish`，更新原置顶消息并注册服务器指令。
+
+成员打开协议并同意后才能进入闲聊。新用户发送 `/register` 激活，已有账号使用 `/bind` 获取十分钟有效的私密链接。用目标文库账号的密码登录网站，再确认同一个 Discord 身份。换绑会注销受影响的 Discord 会话，不合并书架和进度。解除绑定后可恢复原 Discord 专属账号。
 
 ## 开发者运行（原生 Python）
 

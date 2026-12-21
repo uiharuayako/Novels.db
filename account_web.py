@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 import bottle
 
 from discord_auth import Discord, DiscordUnavailable
-from accounts import ConflictError, ValidationError
+from accounts import DISCORD_ACCESS_REQUIRED, ConflictError, ValidationError
 
 
 SESSION_COOKIE = 'recoll_session'
@@ -410,6 +410,18 @@ def install(app, store, callbacks=None):
                 bottle.abort(401)
             return result
 
+        @app.get('/account/discord/connect')
+        @guarded
+        def connect_discord():
+            if not discord.chat:
+                bottle.abort(404)
+            ticket = bottle.request.query.get('t', '')
+            try:
+                uid = store.discord_binding(ticket, current_session()['id'])
+            except ValidationError as error:
+                return render('discord_connect', ticket=ticket, uid=None, error=str(error))
+            return render('discord_connect', ticket=ticket, uid=uid, error='')
+
         @app.get('/auth/discord/device')
         @app.get('/auth/discord')
         @app.post('/account/discord/bind')
@@ -422,8 +434,11 @@ def install(app, store, callbacks=None):
                 bottle.abort(400)
             if current_session() and not bind and not device:
                 bottle.redirect(app_url('/account'))
+            ticket = bottle.request.forms.get('ticket', '') if bind and discord.chat else None
+            if bind and discord.chat:
+                store.discord_binding(ticket, current_session()['id'])
             state = secrets.token_urlsafe(32)
-            cookie = _encode(dict(purpose='discord', state=state, exp=time.time() + 600,
+            cookie = _encode(dict(purpose='discord', state=state, ticket=ticket, exp=time.time() + 600,
                                   session=(current_session() or {}).get('id'), bind=bind, challenge=challenge,
                                   target=safe_next(bottle.request.query.get('next', ''))))
             bottle.response.set_cookie('discord_state', cookie, max_age=600, **_cookie_options(networks))
@@ -443,20 +458,22 @@ def install(app, store, callbacks=None):
                 user = discord.identity(query['code'])
                 joined = discord.membership(user['id'])
                 if not joined:
-                    raise ValidationError('请先加入服务器，前往指定频道开通文库权限。')
+                    raise ValidationError(DISCORD_ACCESS_REQUIRED)
                 token = store.discord_login(user['id'], discord.guild, discord.channel, joined,
                     user.get('global_name') or user['username'], _request_address(networks),
                     bottle.request.headers.get('User-Agent', ''), current_user()['id'] if data['bind'] else None,
-                    data['challenge'])
+                    data['challenge'], data.get('ticket'), discord.notice, data['session'])
             except DiscordUnavailable:
                 _fail(503, 'discord_unavailable', 'Discord 授权失败，请稍后重新登录。')
             except ValidationError as error:
                 bottle.response.status = 403
+                if data['bind'] and discord.chat:
+                    return render('discord_connect', ticket='', uid=None, error=str(error))
                 return login_page(str(error), data['target'])
             if data['challenge']:
                 return render('discord_device', code=token)
             if data['bind']:
-                bottle.redirect(app_url('/account'))
+                bottle.redirect(app_url('/account?discord=linked'))
             bottle.response.set_cookie(SESSION_COOKIE, token, **_cookie_options(networks))
             bottle.redirect(safe_next(data['target']))
 
