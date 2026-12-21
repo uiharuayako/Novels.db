@@ -235,6 +235,7 @@ class Store:
         self.path = os.path.abspath(os.path.expanduser(os.fspath(raw)))
         self.secret_path = self.path + ".secret"
         self.registration_path = self.path + ".registration.json"
+        self._discord_ready = False
         self._shares_initialized = False
         self._recommendations_initialized = False
         self._login_history_initialized = False
@@ -647,6 +648,8 @@ class Store:
             if action in {"enable", "disable"}:
                 fields["status"], revoke = status, True
             if action == "reset-password":
+                if target["password_hash"] == "!discord":
+                    raise ValidationError("Discord 账号不支持密码登录。")
                 fields.update(password_hash=password_hash, must_change_password=1)
                 revoke = True
             if "display_name" in values:
@@ -749,13 +752,114 @@ class Store:
                 connection.execute("DELETE FROM login_throttle WHERE bucket_key=?", (keys[0],))
                 if new_hash:
                     connection.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, row["id"]))
-                connection.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,NULL,?)", (session_id, hashlib.sha256(token.encode()).hexdigest(), row["id"], row["auth_version"], now, now, now + 7 * DAY, now + 30 * DAY, str(device_label)[:200]))
-                connection.execute("INSERT INTO login_history VALUES(?,?,?,?,?)", (_id(), row["id"], now, str(address or '')[:100], str(device_label or '')[:200]))
-                self._cap(connection, "login_history", row["id"], "created_at", 500)
-                connection.execute("DELETE FROM sessions WHERE user_id=? AND id NOT IN (SELECT id FROM sessions WHERE user_id=? ORDER BY created_at DESC LIMIT 20)", (row["id"], row["id"]))
+                self._issue_session(connection, row, now, token, session_id, address, device_label)
         if not valid:
             raise AuthenticationError("Invalid credentials or too many attempts; try again later")
         return token, self.get_session(token)
+
+    def _issue_session(self, connection, row, now, token, session_id, address, device_label):
+        connection.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,NULL,?)", (session_id, hashlib.sha256(token.encode()).hexdigest(), row["id"], row["auth_version"], now, now, now + 7 * DAY, now + 30 * DAY, str(device_label)[:200]))
+        connection.execute("INSERT INTO login_history VALUES(?,?,?,?,?)", (_id(), row["id"], now, str(address or '')[:100], str(device_label or '')[:200]))
+        self._cap(connection, "login_history", row["id"], "created_at", 500)
+        connection.execute("DELETE FROM sessions WHERE user_id=? AND id NOT IN (SELECT id FROM sessions WHERE user_id=? ORDER BY created_at DESC LIMIT 20)", (row["id"], row["id"]))
+
+    def ensure_discord(self):
+        if self._discord_ready:
+            return
+        with self._connection(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS discord_access(
+                discord_id TEXT PRIMARY KEY, guild TEXT NOT NULL, channel TEXT NOT NULL,
+                joined TEXT NOT NULL, verified REAL NOT NULL, interaction INTEGER NOT NULL,
+                user_id TEXT UNIQUE REFERENCES users(id) ON DELETE CASCADE, local INTEGER DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS discord_sessions(
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                discord_id TEXT NOT NULL, checked REAL NOT NULL)""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS discord_codes(
+                digest TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                expires REAL NOT NULL)""")
+        self._discord_ready = True
+
+    def verify_discord(self, uid, guild, channel, joined, interaction):
+        with self._connection(write=True) as db:
+            db.execute("""INSERT INTO discord_access(discord_id,guild,channel,joined,verified,interaction)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(discord_id) DO UPDATE SET
+                guild=excluded.guild, channel=excluded.channel, joined=excluded.joined,
+                verified=excluded.verified, interaction=excluded.interaction
+                WHERE excluded.interaction > discord_access.interaction""",
+                (uid, guild, channel, joined, time.time(), int(interaction)))
+
+    def discord_link(self, user_id):
+        with self._connection() as db:
+            return db.execute("SELECT * FROM discord_access WHERE user_id=?", (user_id,)).fetchone()
+
+    def unlink_discord(self, user_id):
+        with self._connection(write=True) as db:
+            db.execute("UPDATE discord_access SET user_id=NULL,local=0 WHERE user_id=? AND local=1", (user_id,))
+            db.execute("DELETE FROM sessions WHERE user_id=? AND id IN (SELECT session_id FROM discord_sessions)", (user_id,))
+
+    def discord_login(self, uid, guild, channel, joined, name, address, device, bind=None, challenge=None):
+        self._ensure_login_history()
+        now = time.time()
+        with self._connection(write=True) as db:
+            access = db.execute("""SELECT * FROM discord_access WHERE discord_id=? AND guild=?
+                AND channel=? AND joined=?""", (uid, guild, channel, joined)).fetchone()
+            if not access:
+                raise ValidationError("请先在指定 Discord 频道点击开通按钮。")
+            user_id = access["user_id"]
+            if bind:
+                if user_id or db.execute("SELECT 1 FROM discord_access WHERE user_id=?", (bind,)).fetchone():
+                    raise ValidationError("账号已有绑定，请勿重复绑定。")
+                self._require_user(db, bind)
+                db.execute("UPDATE discord_access SET user_id=?,local=1 WHERE discord_id=?", (bind, uid))
+                return
+            if not user_id:
+                user_id = _id()
+                db.execute("""INSERT INTO users VALUES (?,?,?,'!discord','member','active',0,1,?,?)""",
+                           (user_id, "dc_" + secrets.token_hex(12), name[:100], now, now))
+                db.execute("INSERT INTO user_settings(user_id,updated_at) VALUES (?,?)", (user_id, now))
+                db.execute("UPDATE discord_access SET user_id=? WHERE discord_id=?", (user_id, uid))
+            row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            if row["status"] != "active":
+                raise ValidationError("账号已停用，请联系管理员。")
+            token, sid = secrets.token_urlsafe(48), _id()
+            self._issue_session(db, row, now, token, sid, address, device)
+            db.execute("INSERT INTO discord_sessions VALUES(?,?,?)", (sid, uid, now))
+            if challenge:
+                code = secrets.token_urlsafe(16)
+                digest = hashlib.sha256((challenge + code).encode()).hexdigest()
+                db.execute("DELETE FROM discord_codes WHERE expires<=?", (now,))
+                db.execute("INSERT INTO discord_codes VALUES(?,?,?)", (digest, sid, now + 300))
+                return code
+            return token
+
+    def redeem_discord(self, challenge, code):
+        digest = hashlib.sha256((challenge + code).encode()).hexdigest()
+        with self._connection(write=True) as db:
+            row = db.execute("SELECT session_id FROM discord_codes WHERE digest=? AND expires>?",
+                             (digest, time.time())).fetchone()
+            if not row:
+                return None
+            db.execute("DELETE FROM discord_codes WHERE digest=?", (digest,))
+            token = secrets.token_urlsafe(48)
+            db.execute("UPDATE sessions SET token_hash=? WHERE id=?",
+                       (hashlib.sha256(token.encode()).hexdigest(), row[0]))
+            return token
+
+    def check_discord_session(self, sid, config):
+        with self._connection() as db:
+            row = db.execute("""SELECT * FROM discord_sessions JOIN discord_access USING(discord_id)
+                WHERE session_id=?""", (sid,)).fetchone()
+        if not row or row["checked"] > time.time() - 6 * 3600:
+            return True
+        allowed = (row["guild"] == config.guild and row["channel"] == config.channel
+                   and config.membership(row["discord_id"]) == row["joined"])
+        with self._connection(write=True) as db:
+            if allowed:
+                db.execute("UPDATE discord_sessions SET checked=? WHERE session_id=?", (time.time(), sid))
+            else:
+                db.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        return allowed
 
     def _ensure_login_history(self):
         if self._login_history_initialized:

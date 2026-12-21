@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 import bottle
 
+from discord_auth import Discord, DiscordUnavailable
 from accounts import ConflictError, ValidationError
 
 
@@ -255,6 +256,7 @@ def _body():
 def install(app, store, callbacks=None):
     """Install protected routes. Existing and future routes are protected too."""
     callbacks = callbacks or {}
+    discord = Discord() if os.getenv('DISCORD_ENABLED', '').lower() in ('1', 'true', 'yes') else None
     networks = _proxy_networks()
     proxy_scheme = os.environ.get('RECOLL_WEBUI_PROXY_SCHEME', '').strip().lower()
     if proxy_scheme not in ('', 'http', 'https'):
@@ -305,12 +307,18 @@ def install(app, store, callbacks=None):
         try:
             if not store.initialized():
                 _fail(503, 'setup_required', '服务尚未完成账号初始化，请联系管理员。')
+            if discord:
+                store.ensure_discord()
+                if path == '/discord/interactions':
+                    return
             # Public shares have their own capability boundary. Even an already
             # logged-in visitor reads them without account data or write access.
             if callbacks.get('public_share_request') and callbacks['public_share_request']():
                 return
             token = bottle.request.get_cookie(SESSION_COOKIE)
             session = store.get_session(token) if token else None
+            if discord and session and not store.check_discord_session(session['id'], discord):
+                session = None
             resource_session = False
             # Opaque CHM frames cannot send SameSite session cookies. Only their
             # narrowly scoped GET/HEAD route can supply a signed resource ticket.
@@ -325,9 +333,12 @@ def install(app, store, callbacks=None):
                     env['recoll.csrf'] = _b64(hmac.new(store.secret(), ('csrf:' + str(session['id'])).encode(), hashlib.sha256).digest())
         except bottle.HTTPResponse:
             raise
+        except DiscordUnavailable:
+            _fail(503, 'discord_unavailable', 'Discord 暂时不可用，请稍后重试。')
         except Exception:
             _fail(503, 'storage_unavailable', '账号存储暂时不可用，请稍后重试。')
-        if not session and path not in ('/login', '/register'):
+        if not session and path not in ('/login', '/register') and not (
+                discord and path in ('/auth/discord', '/auth/discord/device', '/auth/discord/callback')):
             if _api_request() or bottle.request.method not in ('GET', 'HEAD'):
                 _fail(401, 'authentication_required', '登录已过期，请重新登录。')
             target = app_url(path)
@@ -371,7 +382,11 @@ def install(app, store, callbacks=None):
     def login_page(error='', next_path=None):
         token = anonymous_csrf(LOGIN_CSRF_COOKIE, 'login-csrf')
         target = safe_next(next_path if next_path is not None else bottle.request.query.get('next', ''))
-        return render('account_login', error=error, login_csrf=token,
+        mobile = 'NovelsDB-Android' in bottle.request.headers.get('User-Agent', '')
+        challenge = hashlib.sha256(token.encode()).hexdigest()
+        return render('account_login', discord=discord, mobile=mobile,
+                      device_url=app_url('/auth/discord/device?challenge=' + challenge),
+                      discord_url=app_url('/auth/discord') + '?' + urlencode({'next': target}), error=error, login_csrf=token,
                       next_path=target, register_url=app_url('/register') + '?' + urlencode({'next': target}),
                       registration_enabled=store.registration_settings()['enabled'],
                       registered=bottle.request.query.get('registered') == '1')
@@ -386,6 +401,71 @@ def install(app, store, callbacks=None):
                       next_path=target, username=username,
                       login_url=app_url('/login') + '?' + urlencode({'next': target}))
 
+    if discord:
+        @app.post('/discord/interactions')
+        @guarded
+        def interactions():
+            result = discord.interaction(store, bottle.request.headers, bottle.request.body.read())
+            if not result:
+                bottle.abort(401)
+            return result
+
+        @app.get('/auth/discord/device')
+        @app.get('/auth/discord')
+        @app.post('/account/discord/bind')
+        @guarded
+        def discord_start():
+            bind = bottle.request.method == 'POST'
+            device = bottle.request.path == '/auth/discord/device'
+            challenge = bottle.request.query.get('challenge', '') if device else None
+            if device and (len(challenge) != 64 or any(c not in '0123456789abcdef' for c in challenge)):
+                bottle.abort(400)
+            if current_session() and not bind and not device:
+                bottle.redirect(app_url('/account'))
+            state = secrets.token_urlsafe(32)
+            cookie = _encode(dict(purpose='discord', state=state, exp=time.time() + 600,
+                                  session=(current_session() or {}).get('id'), bind=bind, challenge=challenge,
+                                  target=safe_next(bottle.request.query.get('next', ''))))
+            bottle.response.set_cookie('discord_state', cookie, max_age=600, **_cookie_options(networks))
+            bottle.redirect(discord.authorize(state))
+
+        @app.get('/auth/discord/callback')
+        @guarded
+        def discord_callback():
+            data = _decode(bottle.request.get_cookie('discord_state'))
+            bottle.response.delete_cookie('discord_state', **_cookie_options(networks))
+            query = bottle.request.query
+            if (not data or data.get('purpose') != 'discord' or not query.get('code')
+                    or data['session'] != (current_session() or {}).get('id')
+                    or not hmac.compare_digest(data['state'].encode(), query.get('state', '').encode())):
+                _fail(400, 'discord_state', '授权取消或已过期，请重新发起。')
+            try:
+                user = discord.identity(query['code'])
+                joined = discord.membership(user['id'])
+                if not joined:
+                    raise ValidationError('请先加入服务器，前往指定频道开通文库权限。')
+                token = store.discord_login(user['id'], discord.guild, discord.channel, joined,
+                    user.get('global_name') or user['username'], _request_address(networks),
+                    bottle.request.headers.get('User-Agent', ''), current_user()['id'] if data['bind'] else None,
+                    data['challenge'])
+            except DiscordUnavailable:
+                _fail(503, 'discord_unavailable', 'Discord 授权失败，请稍后重新登录。')
+            except ValidationError as error:
+                bottle.response.status = 403
+                return login_page(str(error), data['target'])
+            if data['challenge']:
+                return render('discord_device', code=token)
+            if data['bind']:
+                bottle.redirect(app_url('/account'))
+            bottle.response.set_cookie(SESSION_COOKIE, token, **_cookie_options(networks))
+            bottle.redirect(safe_next(data['target']))
+
+        @app.post('/account/discord/unlink')
+        @guarded
+        def discord_unlink():
+            store.unlink_discord(current_user()['id'])
+            bottle.redirect(app_url('/account'))
+
     @app.get('/login')
     @guarded
     def login():
@@ -397,6 +477,13 @@ def install(app, store, callbacks=None):
     @guarded
     def login_submit():
         target = safe_next(bottle.request.forms.get('next', ''))
+        if discord and 'discord_code' in bottle.request.forms:
+            challenge = hashlib.sha256(bottle.request.forms['csrf'].encode()).hexdigest()
+            token = store.redeem_discord(challenge, bottle.request.forms['discord_code'].strip())
+            if not token or not store.get_session(token):
+                _fail(403, 'invalid_code', '登录码已过期或与本页面不匹配，请重新授权。')
+            bottle.response.set_cookie(SESSION_COOKIE, token, **_cookie_options(networks))
+            bottle.redirect(target)
         try:
             token, session = store.authenticate(bottle.request.forms.getunicode('username', ''),
                                                bottle.request.forms.getunicode('password', ''),
@@ -464,7 +551,9 @@ def install(app, store, callbacks=None):
     @app.get('/account')
     @guarded
     def account():
-        return render('account_profile', user=current_user(), settings=current_settings(),
+        return render('account_profile', discord=discord,
+                      mobile='NovelsDB-Android' in bottle.request.headers.get('User-Agent', ''),
+                      link=store.discord_link(current_user()['id']) if discord else None, user=current_user(), settings=current_settings(),
                       sessions=store.list_sessions(current_user()['id']), session=current_session(),
                       saved=bottle.request.query.get('saved') == '1')
 

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="static/novels-db.svg" width="76" height="76" alt="Novels.db logo">
   <h1>Novels.db <sup>ND</sup></h1>
-  <p><strong>A full-text search reader for very large novel libraries</strong></p>
+  <p><strong>Host your own novel library and search the full text of every book</strong></p>
   <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
   <p>
     <a href="https://github.com/uiharuayako/Novels.db/releases/latest"><img alt="Download the Android APK" src="https://img.shields.io/github/v/release/uiharuayako/Novels.db?filter=android-v%2A&amp;style=flat-square&amp;label=Android%20APK&amp;logo=android&amp;logoColor=white&amp;color=315b46"></a>
@@ -11,11 +11,15 @@
   <p><a href="#quick-start">Deploy the server</a> · <a href="#android-app">Android app</a> · <a href="docs/README.md">Documentation</a> · <a href="#contributions-welcome">Contributing</a></p>
 </div>
 
-**Novels.db (ND)** is based primarily on **[recoll-webui](https://framagit.org/medoc92/recollwebui)**, with [Recoll](https://www.recoll.org/) providing indexing and search. Remember a line of dialogue but not the title? Search the text, open the matching novel, save it to your bookshelf and resume where you left off.
+**Novels.db (ND)** turns a folder of novels into a searchable online library. Remember a line of dialogue but can’t recall the title? Search for the line and read the surrounding text in the results. Open the book to start reading, then pick up where you left off from your bookshelf.
 
-The project targets search and reading across very large novel libraries. Capacity and query performance depend on the collection, Recoll index and deployment resources. ND can use an existing index, and administrators can build and maintain an index from the web interface.
+Read in your browser or download books in the Android app to read offline.
 
 ![Novels.db discovery page with full-text search and daily recommendations](docs/images/discovery.png)
+
+Novels.db builds on [recoll-webui](https://framagit.org/medoc92/recollwebui). You can reuse an existing [Recoll](https://www.recoll.org/) index or create and update one in the web admin interface.
+
+If your administrator enables [Discord sign-in](#discord-oauth2-and-bot-verification-optional), click the activation button in the designated channel before your first login. You can link an existing account without losing your reading progress.
 
 ## Android app
 
@@ -79,58 +83,39 @@ HTML, HTM, XHTML and Markdown files of 2 MiB or larger are split into cached sec
 
 ## Quick start
 
-**Docker Compose is recommended for production. NAS deployments can use Dockge.** The host needs Docker Engine, Compose and the original books. You can mount an existing Recoll configuration and index, or [build the index from the web interface](#manage-the-recoll-index-from-the-web-interface). Native Python instructions are in [Developer setup](#developer-setup-native-python).
+**Docker Compose is recommended for production.** The host needs Docker Engine, Compose and the original books. You can mount an existing Recoll configuration and index, or [build the index from the web interface](#manage-the-recoll-index-from-the-web-interface). Native Python instructions are in [Developer setup](#developer-setup-native-python).
 
 The image uses Debian's Recoll and system Python, with the existing `requirements.txt` installed in a `--system-site-packages` virtual environment. It includes `7z` for CHM and LibreOffice Writer for Word previews. The default numeric identity is `1000:1000`. Choose a nonzero UID/GID with read access to mounted files.
 
-### 1. Prepare Docker / Dockge directories and configuration
+### 1. Prepare the Compose project
 
-On the NAS, place `compose.yaml` and `.env` in **`/mnt/user/appdata/dockge/stacks/recoll-webui/`**. Save the repository's `compose.yaml` there and run subsequent Docker commands from that directory. Directory preparation and destination restore examples use the NAS root administration terminal; on another Linux host, run `sudo -i` first.
+Run these commands from the repository root on a Linux host with Docker Compose v2. Replace the example paths and numeric user IDs as needed. Keep SQLite state on a local filesystem. The source library is mounted read-only.
 
 ```bash
-STACK=/mnt/user/appdata/dockge/stacks/recoll-webui
-install -d -m 755 "$STACK" "$STACK/recoll-config"
-cd "$STACK"
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/novels /srv/novels/library
+sudo install -d -o 1000 -g 1000 -m 700 /srv/novels/{config,index,state}
+cp -n compose.yaml /srv/novels/
+cd /srv/novels
+(umask 077 && touch .env)
+docker compose config --quiet
 ```
 
-For an existing library, copy **`recoll.conf`** to `$STACK/recoll-config/` along with any custom `fields`, `mimemap` or `mimeconf` files in use. Mount the existing index directly. Other custom files referenced by the configuration must also be readable inside the container. For a new library, start with empty configuration and index directories.
+Put your books in the `library/` folder next to `compose.yaml`. If you already have a collection elsewhere, set `RECOLL_LIBRARY_SOURCE` below to its absolute path on the host. You can leave the files where they are.
 
-The configuration and index mounts are read-only by default. The source documents and container root filesystem are read-only, and conversion caches use `/tmp`. SQLite, its `.secret`, `.registration.json` and lock files live together in a separate persistent **local filesystem directory, outside SMB/NFS storage**.
+For a new library, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in `.env`. After signing in, use the container path `/library` in the admin interface to initialize the index. The container stores configuration in `/config` and the index in `/index`.
 
-The following defaults use the existing smaller library. Keep the original VM absolute paths inside the container and adjust only NAS mount sources. Library identity includes the Recoll configuration directory, and document identities and progress depend on original paths:
-
-| Content | Fixed container target | Default VM source | NAS source for the smaller library |
-| --- | --- | --- | --- |
-| Recoll configuration | `/home/uiharu/.recoll-novel` | Same as target | `/mnt/user/appdata/dockge/stacks/recoll-webui/recoll-config` |
-| Original novels | `/mnt/share/migusuper/fastFolder/Novel` | Same as target | `/mnt/migusuper/fastFolder/Novel` |
-| Recoll index | `/mnt/share/migusuper/fastFolder/re_index` | Same as target | `/mnt/migusuper/fastFolder/re_index` |
-| Application state | `/var/lib/recoll-webui` | Same as target | `/mnt/cache/appdata/recoll-webui/state` (local disk) |
-
-When reusing this library, preserve `topdirs = /mnt/share/migusuper/fastFolder/Novel` and `dbdir = /mnt/share/migusuper/fastFolder/re_index` in `recoll.conf`. Create `.env` in the stack directory:
+**Upgrading an existing installation?** Keep your existing Compose file and mounts. Before adopting the new template, set all four source paths and preserve the old absolute container paths with `RECOLL_CONFIG_TARGET`, `RECOLL_LIBRARY_TARGET` and `RECOLL_INDEX_TARGET`. These must match your previous configuration and index to preserve file identity and reading progress.
 
 ```dotenv
-RECOLL_WEBUI_IMAGE=ghcr.io/uiharuayako/novels.db:latest
+RECOLL_CONFIG_SOURCE=./config
+RECOLL_LIBRARY_SOURCE=./library
+RECOLL_INDEX_SOURCE=./index
+RECOLL_STATE_SOURCE=./state
 RECOLL_WEBUI_UID=1000
 RECOLL_WEBUI_GID=1000
 RECOLL_WEBUI_BIND=127.0.0.1
 RECOLL_WEBUI_PORT=8080
-RECOLL_CONFIG_SOURCE=/mnt/user/appdata/dockge/stacks/recoll-webui/recoll-config
-RECOLL_LIBRARY_SOURCE=/mnt/migusuper/fastFolder/Novel
-RECOLL_INDEX_SOURCE=/mnt/migusuper/fastFolder/re_index
-RECOLL_STATE_SOURCE=/mnt/cache/appdata/recoll-webui/state
 ```
-
-For other installations, adapt the source paths to actual storage; `state` must be on a local filesystem. Create all source directories first: Compose refuses missing paths instead of creating empty mounts. Ensure the selected UID/GID can traverse the configuration, index and library directories and read configuration files. Add `group_add` if supplementary group access is needed; do not recursively change library ownership.
-
-```bash
-# In the deployment host's administration terminal; match UID/GID to .env.
-install -d -o 1000 -g 1000 -m 700 /mnt/cache/appdata/recoll-webui/state
-chmod 755 "$STACK/recoll-config"
-[ ! -f "$STACK/recoll-config/recoll.conf" ] || chmod 644 "$STACK/recoll-config/recoll.conf"
-docker compose config --quiet
-```
-
-Custom configuration files must also be readable by the selected UID. Resolved symlink paths must be visible inside the container. Other deployments must adapt the fixed targets while preserving their original library identity.
 
 ### 2. Select an image and start
 
@@ -151,7 +136,7 @@ Initialization prompts for a password of 8–128 characters using at least two g
 
 ### Manage the Recoll index from the web interface
 
-A NAS with an existing index can use it immediately. The Recoll configuration and index mounts are read-only by default. To enable web management, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in the stack's `.env`, run `docker compose up -d`, and grant the container UID/GID write access to both directories. The source books stay on read-only mounts.
+The Recoll configuration and index mounts are read-only by default. To enable web management, set `RECOLL_INDEX_MOUNTS_READ_ONLY=false` in `.env`, run `docker compose up -d`, and grant the container UID/GID write access to both directories. The source books stay on read-only mounts.
 
 As an administrator, open **Recoll 索引** from the account menu. The page shows the scope and outcome of background jobs.
 
@@ -182,8 +167,8 @@ Run the following in the **destination host's root administration terminal**, us
 
 ```bash
 set -eu
-cd /mnt/user/appdata/dockge/stacks/recoll-webui
-STATE=/mnt/cache/appdata/recoll-webui/state
+cd /srv/novels
+STATE=/srv/novels/state
 docker compose stop webui
 install -o 1000 -g 1000 -m 600 "$STATE/restore/app.sqlite3.secret" "$STATE/app.sqlite3.secret"
 install -o 1000 -g 1000 -m 600 "$STATE/restore/app.sqlite3.registration.json" "$STATE/app.sqlite3.registration.json"
@@ -210,17 +195,38 @@ Published GHCR images are recommended for production. To build locally, run the 
 ```bash
 docker build -t recoll-webui:local .
 export RECOLL_WEBUI_IMAGE=recoll-webui:local
-cd /mnt/user/appdata/dockge/stacks/recoll-webui
+cd /srv/novels
 docker compose run --rm webui python -c 'from recoll import recoll, rclextract, rclconfig'
 # Initialize or restore data following the quick start before starting.
 docker compose up -d
 ```
 
-For Dockge, also change `RECOLL_WEBUI_IMAGE` in the stack's `.env` to `recoll-webui:local` and skip GHCR pulls.
-
 GitHub Actions builds the image and checks its runtime on pull requests and pushes to `master`. To release the web app, increase the `X.Y.Z` version in [`WEB_VERSION`](WEB_VERSION) at the repository root. A push to `master` that increases this version publishes the checked image to GHCR with the version, `sha-…` and `latest` tags. The workflow needs Packages write access. No Git tag is required.
 
-[Android releases](android/README.md#github-ci-与发布) use a separate version check. Keep both versions aligned when releasing together. NAS deployment stays manual. Pin a production image tag or digest with `RECOLL_WEBUI_IMAGE` and upgrade when ready.
+[Android releases](android/README.md#github-ci-与发布) use a separate version check. Keep both versions aligned when releasing together. Deploy separately after publishing. Pin a production image tag or digest with `RECOLL_WEBUI_IMAGE` and upgrade when ready.
+
+## Discord OAuth2 and bot verification (optional)
+
+From 1.0.14, members click a bot button once before signing in with Discord. Verified users can create a member account even when password registration is closed. Existing readers should sign in with their password and link Discord on the account page first to keep their library history.
+
+1. Create an app in the [Discord Developer Portal](https://discord.com/developers/applications). Install the bot with Manage Roles, View Channel and Send Messages. Place its role above a dedicated reader role with no administrative permissions. Keep the verification channel visible to new members.
+2. Add the exact HTTPS callback below to OAuth2, including any deployment prefix. Use an image with Discord support. Set these variables in the deployment directory’s private `.env` file. The invite URL is optional. Never commit credentials or pass them as build arguments.
+
+```dotenv
+DISCORD_ENABLED=true
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
+DISCORD_BOT_TOKEN=
+DISCORD_PUBLIC_KEY=
+DISCORD_GUILD_ID=
+DISCORD_VERIFY_CHANNEL_ID=
+DISCORD_READER_ROLE_ID=
+DISCORD_REDIRECT_URI=https://example.org/library/auth/discord/callback
+DISCORD_INVITE_URL=
+```
+
+3. Run `docker compose up -d`. Set the Interactions Endpoint URL to `https://example.org/library/discord/interactions` using your public domain and prefix. The proxy must preserve the POST body and signature headers. Once Discord validates the endpoint, run `docker compose exec webui python discord_auth.py publish` once. Each run publishes a new message.
+4. Test denial before activation, successful login after activation and denial after role removal. Membership is checked at sign-in and every six hours on active sessions. Rejoining requires another click. For a lasting ban disable the account. Android users paste the five-minute single-use code from their browser back into the initiating app.
 
 ## Developer setup (native Python)
 

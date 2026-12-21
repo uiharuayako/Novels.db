@@ -280,3 +280,4 @@
   .library-filter { flex-wrap: wrap; gap: 8px; }
   .library-filter input { flex-basis: 100%; }
 }
+.account-page .discord-login { background: #5865f2; border-color: #5865f2; }

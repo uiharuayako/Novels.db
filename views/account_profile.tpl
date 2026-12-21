@@ -6,6 +6,24 @@
   %if saved:
   <p class="account-notice" role="status" data-account-notify="settings-changed">设置已保存。</p>
   %end
+  %if discord:
+  <section class="account-card">
+    <h2>Discord</h2>
+    %if link:
+    <p>已绑定 Discord 用户 {{link['discord_id']}}</p>
+    %else:
+    <p>请先<a href="{{discord.channel_url}}">前往频道开通权限</a>，再绑定现有账号。</p>
+    %end
+    %if mobile and not link:
+    <p>请在系统浏览器登录文库完成账号绑定。</p>
+    %elif not link or link['local']:
+    <form method="post" action="{{app_url('/account/discord/unlink' if link else '/account/discord/bind')}}">
+      <input type="hidden" name="csrf" value="{{account_csrf()}}">
+      <button type="submit">{{'解除绑定' if link else '绑定 Discord'}}</button>
+    </form>
+    %end
+  </section>
+  %end
   <section class="account-card">
     <h2>历史记录与进度同步</h2>
     <p class="account-muted">关闭记录会保留已有数据。清除历史与进度可在历史记录页单独操作；书架独立保留。</p>

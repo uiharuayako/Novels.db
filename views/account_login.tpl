@@ -9,6 +9,23 @@
   %if error:
   <p class="account-error" role="alert">{{error}}</p>
   %end
+  %if discord:
+  %if mobile:
+  <p><a class="account-button discord-login" href="{{device_url}}">在浏览器使用 Discord 登录</a></p>
+  <form method="post" action="{{app_url('/login')}}" class="account-form">
+    <input type="hidden" name="csrf" value="{{login_csrf}}">
+    <input type="hidden" name="next" value="{{next_path}}">
+    <label>浏览器授权后，粘贴一次性登录码<input name="discord_code" autocomplete="off" required></label>
+    <button type="submit">完成登录</button>
+  </form>
+  %else:
+  <p><a class="account-button discord-login" href="{{discord_url}}">使用 Discord 登录</a></p>
+  %end
+  <p class="account-muted">首次使用请<a href="{{discord.channel_url}}">前往频道开通权限</a>。已有账号请先用密码登录，再到个人账号页绑定。</p>
+  %if discord.invite:
+  <p><a href="{{discord.invite}}">加入 Discord 服务器</a></p>
+  %end
+  %end
   <form method="post" action="{{app_url('/login')}}" class="account-form">
     <input type="hidden" name="csrf" value="{{login_csrf}}">
     <input type="hidden" name="next" value="{{next_path}}">

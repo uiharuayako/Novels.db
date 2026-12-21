@@ -10,10 +10,20 @@ services:
     ports:
       - "${RECOLL_WEBUI_BIND:-127.0.0.1}:${RECOLL_WEBUI_PORT:-8080}:8080"
     environment:
-      RECOLL_CONFDIR: /home/uiharu/.recoll-novel
+      DISCORD_ENABLED: ${DISCORD_ENABLED:-}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_PUBLIC_KEY: ${DISCORD_PUBLIC_KEY:-}
+      DISCORD_GUILD_ID: ${DISCORD_GUILD_ID:-}
+      DISCORD_VERIFY_CHANNEL_ID: ${DISCORD_VERIFY_CHANNEL_ID:-}
+      DISCORD_READER_ROLE_ID: ${DISCORD_READER_ROLE_ID:-}
+      DISCORD_REDIRECT_URI: ${DISCORD_REDIRECT_URI:-}
+      DISCORD_INVITE_URL: ${DISCORD_INVITE_URL:-}
+      RECOLL_CONFDIR: ${RECOLL_CONFIG_TARGET:-/config}
       RECOLL_WEBUI_FOLDER_CONFDIRS: ${RECOLL_WEBUI_FOLDER_CONFDIRS:-}
-      RECOLL_WEBUI_LIBRARY_ROOTS: ${RECOLL_WEBUI_LIBRARY_ROOTS:-/mnt/share/migusuper/fastFolder/Novel}
-      RECOLL_WEBUI_INIT_DBDIR: /mnt/share/migusuper/fastFolder/re_index
+      RECOLL_WEBUI_LIBRARY_ROOTS: ${RECOLL_WEBUI_LIBRARY_ROOTS:-${RECOLL_LIBRARY_TARGET:-/library}}
+      RECOLL_WEBUI_INIT_DBDIR: ${RECOLL_INDEX_TARGET:-/index}
       RECOLL_WEBUI_DB_PATH: /var/lib/recoll-webui/app.sqlite3
       RECOLL_TMPDIR: /tmp
       RECOLL_WEBUI_TRUSTED_PROXIES: ${RECOLL_WEBUI_TRUSTED_PROXIES:-}
@@ -23,25 +33,25 @@ services:
       - /tmp:mode=1777
     volumes:
       - type: bind
-        source: ${RECOLL_CONFIG_SOURCE:-/home/uiharu/.recoll-novel}
-        target: /home/uiharu/.recoll-novel
+        source: ${RECOLL_CONFIG_SOURCE:-./config}
+        target: ${RECOLL_CONFIG_TARGET:-/config}
         read_only: ${RECOLL_INDEX_MOUNTS_READ_ONLY:-true}
         bind:
           create_host_path: false
       - type: bind
-        source: ${RECOLL_LIBRARY_SOURCE:-/mnt/share/migusuper/fastFolder/Novel}
-        target: /mnt/share/migusuper/fastFolder/Novel
+        source: ${RECOLL_LIBRARY_SOURCE:-./library}
+        target: ${RECOLL_LIBRARY_TARGET:-/library}
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${RECOLL_INDEX_SOURCE:-/mnt/share/migusuper/fastFolder/re_index}
-        target: /mnt/share/migusuper/fastFolder/re_index
+        source: ${RECOLL_INDEX_SOURCE:-./index}
+        target: ${RECOLL_INDEX_TARGET:-/index}
         read_only: ${RECOLL_INDEX_MOUNTS_READ_ONLY:-true}
         bind:
           create_host_path: false
       - type: bind
-        source: ${RECOLL_STATE_SOURCE:-/var/lib/recoll-webui}
+        source: ${RECOLL_STATE_SOURCE:-./state}
         target: /var/lib/recoll-webui
         bind:
           create_host_path: false

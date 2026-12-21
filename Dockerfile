@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/opt/venv/bin:$PATH \
     HOME=/tmp \
-    RECOLL_CONFDIR=/home/uiharu/.recoll-novel \
+    RECOLL_CONFDIR=/config \
     RECOLL_WEBUI_DB_PATH=/var/lib/recoll-webui/app.sqlite3 \
     RECOLL_TMPDIR=/tmp
 

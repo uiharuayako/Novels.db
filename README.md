@@ -1,7 +1,7 @@
 <div align="center">
   <img src="static/novels-db.svg" width="76" height="76" alt="Novels.db 标志">
   <h1>Novels.db <sup>ND</sup></h1>
-  <p><strong>面向超大规模小说数据库的全文检索阅读器</strong></p>
+  <p><strong>自己的小说书库，支持全文搜索和在线阅读</strong></p>
   <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
   <p>
     <a href="https://github.com/uiharuayako/Novels.db/releases/latest"><img alt="下载 Android APK" src="https://img.shields.io/github/v/release/uiharuayako/Novels.db?filter=android-v%2A&amp;style=flat-square&amp;label=Android%20APK&amp;logo=android&amp;logoColor=white&amp;color=315b46"></a>
@@ -11,11 +11,15 @@
   <p><a href="#快速开始">部署服务端</a> · <a href="#android-客户端">Android 客户端</a> · <a href="docs/README.md">文档</a> · <a href="#欢迎参与">参与贡献</a></p>
 </div>
 
-**Novels.db（ND）** 主要基于 [recoll-webui](https://framagit.org/medoc92/recollwebui)，由 [Recoll](https://www.recoll.org/) 提供全文索引与检索。记得一句对白，却忘了书名？搜索正文，打开命中的小说，加入书架，下次接着上次的位置读。
+**Novels.db（ND）** 可以把存放小说的文件夹变成一个在线书库。忘了书名，只记得一句对白？搜这句话，就能在结果里看到它的上下文。找到想读的那本，点开就能读，下次从书架接着看。
 
-项目面向超大规模小说库的检索与阅读，实际容量和查询表现取决于文库、Recoll 索引与部署资源。应用可直接使用现有索引，也可由管理员在网页上建立和维护索引。
+你可以在浏览器里阅读，也可以用 Android 客户端把书下载到本地，离线慢慢看。
 
 ![Novels.db 发现页的全文搜索和每日推荐书单](docs/images/discovery.png)
+
+Novels.db 基于 [recoll-webui](https://framagit.org/medoc92/recollwebui) 开发。已经用 [Recoll](https://www.recoll.org/) 给小说建过索引的话，可以直接沿用。管理员也可以在网页上创建和更新索引。
+
+如果管理员启用了 [Discord 登录与机器人验证](#discord-oauth2-登录与机器人验证可选)，首次登录前需要在指定频道点一次开通按钮。已有账号可以绑定 Discord，原来的阅读进度会保留。
 
 ## Android 客户端
 
@@ -80,58 +84,39 @@ Web 阅读器的「目录」先显示当前书附近的 40 本，向上或向下
 
 ## 快速开始
 
-**生产部署推荐 Docker Compose，NAS 可通过 Dockge 管理。** 宿主机需要 Docker Engine、Compose 和小说原文。已有 Recoll 配置和索引可以直接挂载，新文库可按[索引管理](#从网页管理-recoll-索引)在网页初始化。原生 Python 步骤见[开发者运行](#开发者运行原生-python)。
+**生产部署推荐 Docker Compose。** 宿主机需要 Docker Engine、Compose 和小说原文。已有 Recoll 配置和索引可以直接挂载，新文库可按[索引管理](#从网页管理-recoll-索引)在网页初始化。原生 Python 步骤见[开发者运行](#开发者运行原生-python)。
 
 镜像使用 Debian 发行版的 Recoll 与系统 Python，以 `--system-site-packages` 虚拟环境安装现有 `requirements.txt`，包含 CHM 所需的 `7z` 和 Word 预览所需的 LibreOffice Writer。默认身份为数值 `1000:1000`。可调整 UID/GID，UID 必须非零且能读取挂载文件。
 
-### 1. 准备 Docker / Dockge 目录与配置
+### 1. 准备 Compose 项目
 
-NAS 推荐将 `compose.yaml` 和 `.env` 放在 **`/mnt/user/appdata/dockge/stacks/recoll-webui/`**。将仓库中的 `compose.yaml` 保存到该目录，后续 Docker 命令均在此目录执行。目录准备和目标恢复示例使用 NAS 的 root 管理终端；普通 Linux 主机先运行 `sudo -i`。
+在安装了 Docker Compose v2 的 Linux 主机上，从仓库根目录执行下列命令。示例使用 `/srv/novels`，可按需调整目录和容器 UID/GID。原文只读挂载，SQLite 数据请放在本地磁盘。
 
 ```bash
-STACK=/mnt/user/appdata/dockge/stacks/recoll-webui
-install -d -m 755 "$STACK" "$STACK/recoll-config"
-cd "$STACK"
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 /srv/novels /srv/novels/library
+sudo install -d -o 1000 -g 1000 -m 700 /srv/novels/{config,index,state}
+cp -n compose.yaml /srv/novels/
+cd /srv/novels
+(umask 077 && touch .env)
+docker compose config --quiet
 ```
 
-迁移已有文库时，将源端的 **`recoll.conf`** 复制到 `$STACK/recoll-config/`，以及实际使用的 `fields`、`mimemap`、`mimeconf` 等自定义配置。索引直接挂载现有目录，配置中引用的其他自定义文件也须在容器内可读。新文库使用空的配置目录和索引目录。
+把小说放进 `compose.yaml` 旁的 `library/` 文件夹。如果已有书库，把下方的 `RECOLL_LIBRARY_SOURCE` 改成宿主机上小说目录的绝对路径即可，无需复制文件。
 
-配置和索引默认只读挂载。原文档和容器根文件系统只读，转换缓存写入 `/tmp`。SQLite、`.secret`、`.registration.json` 及锁文件单独保存在宿主机本地持久目录，**不要放在 SMB/NFS 文库中**。
+新建书库时，在 `.env` 中设置 `RECOLL_INDEX_MOUNTS_READ_ONLY=false`。首次登录后，在管理页填写容器内的小说路径 `/library` 来初始化索引。容器内的配置和索引目录分别是 `/config` 和 `/index`。
 
-下面以现有小库为默认示例。容器内保留原 VM 绝对路径，NAS 只调整挂载源。文库身份包含 Recoll 配置目录，文件身份和阅读进度依赖原绝对路径：
-
-| 内容 | 容器内固定路径 | VM 默认宿主路径 | NAS 小库源路径 |
-| --- | --- | --- | --- |
-| Recoll 配置 | `/home/uiharu/.recoll-novel` | 同左 | `/mnt/user/appdata/dockge/stacks/recoll-webui/recoll-config` |
-| 小说原文 | `/mnt/share/migusuper/fastFolder/Novel` | 同左 | `/mnt/migusuper/fastFolder/Novel` |
-| Recoll 索引 | `/mnt/share/migusuper/fastFolder/re_index` | 同左 | `/mnt/migusuper/fastFolder/re_index` |
-| 应用数据 | `/var/lib/recoll-webui` | 同左 | `/mnt/cache/appdata/recoll-webui/state`（本地磁盘） |
-
-复用上述索引时，保留 `recoll.conf` 中的 `topdirs = /mnt/share/migusuper/fastFolder/Novel` 和 `dbdir = /mnt/share/migusuper/fastFolder/re_index`。在 stack 目录创建 `.env`：
+**已有部署升级时请保留原 Compose 文件和挂载。** 如需改用新模板，先指定四个宿主机目录，再用 `RECOLL_CONFIG_TARGET`、`RECOLL_LIBRARY_TARGET` 和 `RECOLL_INDEX_TARGET` 保留原容器内绝对路径。迁移时复制原有 `recoll.conf` 和自定义配置，确保 `topdirs`、`dbdir` 与索引一致，以保留文件关联和阅读进度。
 
 ```dotenv
-RECOLL_WEBUI_IMAGE=ghcr.io/uiharuayako/novels.db:latest
+RECOLL_CONFIG_SOURCE=./config
+RECOLL_LIBRARY_SOURCE=./library
+RECOLL_INDEX_SOURCE=./index
+RECOLL_STATE_SOURCE=./state
 RECOLL_WEBUI_UID=1000
 RECOLL_WEBUI_GID=1000
 RECOLL_WEBUI_BIND=127.0.0.1
 RECOLL_WEBUI_PORT=8080
-RECOLL_CONFIG_SOURCE=/mnt/user/appdata/dockge/stacks/recoll-webui/recoll-config
-RECOLL_LIBRARY_SOURCE=/mnt/migusuper/fastFolder/Novel
-RECOLL_INDEX_SOURCE=/mnt/migusuper/fastFolder/re_index
-RECOLL_STATE_SOURCE=/mnt/cache/appdata/recoll-webui/state
 ```
-
-其他安装按实际存储调整源路径；`state` 必须是本地文件系统。所有源目录应预先存在，Compose 不会自动创建空目录。确保选定 UID/GID 可遍历配置、索引与文库目录并读取配置文件；需要额外组权限时配置 `group_add`，不要递归修改文库所有权。
-
-```bash
-# 在部署主机的管理终端执行，UID/GID 与 .env 一致。
-install -d -o 1000 -g 1000 -m 700 /mnt/cache/appdata/recoll-webui/state
-chmod 755 "$STACK/recoll-config"
-[ ! -f "$STACK/recoll-config/recoll.conf" ] || chmod 644 "$STACK/recoll-config/recoll.conf"
-docker compose config --quiet
-```
-
-自定义配置文件也需允许所选 UID 读取。符号链接解析后的路径须在容器中可见；其他部署需相应调整固定目标，保持原有文库身份。
 
 ### 2. 选择镜像并启动
 
@@ -152,7 +137,7 @@ docker compose up -d
 
 ### 从网页管理 Recoll 索引
 
-已有索引的 NAS 可以直接使用。Recoll 配置和索引挂载默认只读。需要网页管理时，在 stack 的 `.env` 中设置 `RECOLL_INDEX_MOUNTS_READ_ONLY=false`，执行 `docker compose up -d`，并给容器 UID/GID 配置与索引目录的写权限。小说挂载始终使用只读。
+Recoll 配置和索引挂载默认只读。需要网页管理时，在项目目录的 `.env` 中设置 `RECOLL_INDEX_MOUNTS_READ_ONLY=false`，执行 `docker compose up -d`，并给容器 UID/GID 配置与索引目录的写权限。小说挂载始终使用只读。
 
 管理员从账号菜单进入 **Recoll 索引**，在页面查看任务范围和结果。
 
@@ -185,8 +170,8 @@ fi
 
 ```bash
 set -eu
-cd /mnt/user/appdata/dockge/stacks/recoll-webui
-STATE=/mnt/cache/appdata/recoll-webui/state
+cd /srv/novels
+STATE=/srv/novels/state
 docker compose stop webui
 install -o 1000 -g 1000 -m 600 "$STATE/restore/app.sqlite3.secret" "$STATE/app.sqlite3.secret"
 install -o 1000 -g 1000 -m 600 "$STATE/restore/app.sqlite3.registration.json" "$STATE/app.sqlite3.registration.json"
@@ -213,17 +198,42 @@ docker compose exec webui python manage.py backup /var/lib/recoll-webui/backup-b
 ```bash
 docker build -t recoll-webui:local .
 export RECOLL_WEBUI_IMAGE=recoll-webui:local
-cd /mnt/user/appdata/dockge/stacks/recoll-webui
+cd /srv/novels
 docker compose run --rm webui python -c 'from recoll import recoll, rclextract, rclconfig'
 # 按快速开始初始化或恢复数据后再启动。
 docker compose up -d
 ```
 
-通过 Dockge 启动本地镜像时，将 stack 的 `.env` 中 `RECOLL_WEBUI_IMAGE` 也改为 `recoll-webui:local`，不要执行 GHCR 拉取。
-
 GitHub Actions 在 PR 和推送到 `master` 时构建镜像并检查运行环境。发布 Web 时，递增仓库根目录 [`WEB_VERSION`](WEB_VERSION) 中的 `X.Y.Z` 版本号。只有推送到 `master` 后版本高于推送前，检查通过才会自动发布到 GHCR，生成版本号、`sha-…` 和 `latest` 三个镜像标签。工作流需要 Packages 写入权限，无需手动打 Git 标签。
 
-[Android 发布](android/README.md#github-ci-与发布)单独判断版本。两端一起发布时将版本号保持一致。GitHub Actions 不部署到 NAS。生产环境可用 `RECOLL_WEBUI_IMAGE` 固定标签或 digest，按需手动升级。
+[Android 发布](android/README.md#github-ci-与发布)单独判断版本。两端一起发布时将版本号保持一致。生产部署需单独执行。生产环境可用 `RECOLL_WEBUI_IMAGE` 固定标签或 digest，按需手动升级。
+
+## Discord OAuth2 登录与机器人验证（可选）
+
+从 1.0.14 起，成员在指定频道点击一次机器人的开通按钮，即可使用 Discord OAuth2 登录。首次登录自动创建普通账号，独立于本地注册和激活码开关。仅允许社区成员注册时，请另外关闭本地开放注册。已有用户应先用密码登录网页版，在「个人账号」绑定 Discord，避免创建独立账号。绑定保留原密码入口，Discord 新建账号只支持 Discord 登录。
+
+1. 在 [Discord Developer Portal](https://discord.com/developers/applications) 创建应用，使用 Guild Install 安装机器人。授予 Manage Roles，在验证频道允许 View Channel 和 Send Messages。新建无管理权限的「文库读者」角色，把机器人角色放在它上方、其他敏感角色下方。验证频道应对尚未开通的成员可见。
+2. 在 OAuth2 添加回调地址，例如 `https://example.org/library/auth/discord/callback`。使用实例真实 HTTPS 地址，保留部署前缀。
+3. 在部署目录的私有 `.env` 中配置以下变量，邀请链接可留空。请使用包含此功能的镜像，不要将凭据提交到仓库或作为构建参数传入。
+
+```dotenv
+DISCORD_ENABLED=true
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
+DISCORD_BOT_TOKEN=
+DISCORD_PUBLIC_KEY=
+DISCORD_GUILD_ID=
+DISCORD_VERIFY_CHANNEL_ID=
+DISCORD_READER_ROLE_ID=
+DISCORD_REDIRECT_URI=https://example.org/library/auth/discord/callback
+DISCORD_INVITE_URL=
+```
+
+4. 启动已初始化的文库，在应用 General Information 设置 Interactions Endpoint URL 为 `https://example.org/library/discord/interactions`。代理需允许 Discord 直接 POST，保留签名头和原始请求体。保存时 Discord 会验证签名及 PING。
+5. 确认频道后执行一次 `docker compose exec webui python discord_auth.py publish`。每次执行都会发送新消息。用普通成员测试开通前拒绝、开通后登录、移除角色后新登录被拒绝。
+6. Android 新版在系统浏览器授权后，将五分钟内有效的一次性登录码粘贴回原登录页。请勿转发登录码。
+
+每次 Discord 登录检查当前成员资格、加入时间、角色和频道交互记录。已登录会话每六小时在访问时复查。退出再加入需重新点击。成员可自行重新领取角色，持续封禁请在文库后台停用账号。关闭 Discord 开关会停止复查，已有会话仍可能有效，紧急撤权请先撤销会话或停用账号。
 
 ## 开发者运行（原生 Python）
 

@@ -456,3 +456,99 @@ def test_import_callback_receives_only_authenticated_csrf_protected_request(stor
     body = {'positions': [], 'progress_epoch': 1, 'overwrite': False}
     client.post_json('/api/account/import', body, headers={'X-CSRF-Token': csrf(client)})
     assert received == [(users[1]['id'], body)]
+
+
+@pytest.mark.parametrize('bind', [False, True])
+def test_discord_admission(store, users, monkeypatch, bind):
+    import time
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from discord_auth import Discord
+    from accounts import ValidationError
+
+    key = Ed25519PrivateKey.generate()
+    for name, value in dict(ENABLED='true', CLIENT_ID='1', CLIENT_SECRET='secret',
+                            BOT_TOKEN='token', PUBLIC_KEY=key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex(),
+                            GUILD_ID='2', VERIFY_CHANNEL_ID='3', READER_ROLE_ID='4',
+                            REDIRECT_URI='https://example.org/auth/discord/callback').items():
+        monkeypatch.setenv('DISCORD_' + name, value)
+    member = dict(user={'id': '5', 'username': 'member'}, roles=['4'], joined_at='first')
+
+    def api(self, path, method='GET', data=None, auth=None, timeout=8):
+        if path == '/oauth2/token':
+            return {'access_token': 'access'}
+        if path == '/users/@me':
+            assert auth == 'Bearer access'
+            return member['user']
+        if path == '/guilds/2/members/5/roles/4':
+            assert method == 'PUT' and auth == 'Bot token'
+            member['roles'].append('4')
+            return
+        assert path == '/guilds/2/members/5'
+        return member
+
+    monkeypatch.setattr(Discord, 'api', api)
+    client = make_app(store)
+    assert '使用 Discord 登录' in client.get('/login').text
+
+    def authorize(status=302, binding=False):
+        start = (client.post('/account/discord/bind', {'csrf': csrf(client)})
+                 if binding else client.get('/auth/discord'))
+        state = parse_qs(urlsplit(start.location).query)['state'][0]
+        return client.get('/auth/discord/callback', {'state': state, 'code': 'abc'}, status=status)
+
+    client.get('/auth/discord/callback?state=bad&code=abc', status=400)
+    authorize(403)
+    client.post_json('/discord/interactions', {'type': 1}, status=401)
+
+    def event(payload):
+        raw = json.dumps(payload).encode()
+        ts = str(int(time.time()))
+        return client.post('/discord/interactions', raw, content_type='application/json',
+                           headers={'X-Signature-Timestamp': ts,
+                                    'X-Signature-Ed25519': key.sign(ts.encode() + raw).hex()}).json
+
+    assert event({'type': 1}) == {'type': 1}
+    click = dict(type=3, application_id='1', guild_id='2', channel_id='3', id='6',
+                 member=member, data={'custom_id': 'novels_open'})
+    event(dict(click, channel_id='9'))
+    authorize(403)
+    member['roles'].clear()
+    assert event(click)['data']['flags'] == 64
+    if bind:
+        login(client)
+        authorize(binding=True)
+        assert '已绑定' in client.get('/account').text
+        client = make_app(store)
+    authorize()
+    uid = client.get('/api/account').json['user']['id']
+    assert (uid == users[1]['id']) == bind
+    if bind:
+        authorize(403, binding=True)
+    mobile = make_app(store)
+    page = mobile.get('/login', headers={'User-Agent': 'NovelsDB-Android'})
+    browser = make_app(store)
+    start = browser.get(page.html.select_one('a.discord-login')['href'])
+    state = parse_qs(urlsplit(start.location).query)['state'][0]
+    result = browser.get('/auth/discord/callback', {'code': 'abc', 'state': state})
+    form = page.forms[0]
+    form['discord_code'] = result.html.select_one('input[readonly]')['value']
+    form.submit(status=302)
+    assert mobile.get('/api/account').json['user']['id'] == uid
+    form.submit(status=403)
+    if not bind:
+        with pytest.raises(ValidationError):
+            store.update_user(users[0]['id'], uid, 'reset-password', password=PASSWORD)
+    member['roles'].clear()
+    with store._connection(write=True) as db:
+        db.execute('UPDATE discord_sessions SET checked=0')
+    client.get('/api/account', status=401)
+    authorize(403)
+    member.update(roles=['4'], joined_at='second')
+    authorize(403)
+    event(dict(click, id='7'))
+    authorize()
+    assert client.get('/api/account').json['user']['id'] == uid
+    store.update_user(users[0]['id'], uid, 'disable')
+    client.get('/api/account', status=401)
+    authorize(403)

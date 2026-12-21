@@ -60,6 +60,7 @@ final class Browser extends WebView {
         this.host = host;
         this.controls = controls;
         WebSettings settings = getSettings();
+        settings.setUserAgentString(settings.getUserAgentString() + " NovelsDB-Android");
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
@@ -179,7 +180,7 @@ final class Browser extends WebView {
             host.message("无法在应用内打开此链接。");
             return true;
         }
-        if (!instance.sameOrigin(url)) {
+        if (!instance.sameOrigin(url) || instance.route(url).equals("/auth/discord/device")) {
             try {
                 activity.startActivity(new Intent(Intent.ACTION_VIEW, link)
                     .addCategory(Intent.CATEGORY_BROWSABLE));
